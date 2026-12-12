@@ -30,6 +30,12 @@ forgeflow:
   jwt:
     secret: ${JWT_SECRET:change-me-in-production-use-env-var-min-32-chars}
     expiration-ms: 86400000   # 24 h
+  github:
+    app-slug: ${GITHUB_APP_SLUG:}
+    client-id: ${GITHUB_CLIENT_ID:}
+    client-secret: ${GITHUB_CLIENT_SECRET:}
+    frontend-url: ${FRONTEND_URL:http://localhost:5173}
+    webhook-secret: ${GITHUB_WEBHOOK_SECRET:}
 
 logging:
   pattern:

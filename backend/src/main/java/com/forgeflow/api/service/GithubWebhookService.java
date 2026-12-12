@@ -2,8 +2,10 @@ package com.forgeflow.api.service;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.forgeflow.api.integration.event.GithubAutomationEvent;
 import com.forgeflow.api.integration.event.GithubIssueLabeledEvent;
 import com.forgeflow.api.model.WebhookInboxDocument;
+import com.forgeflow.api.repository.GithubInstallationRepository;
 import com.forgeflow.api.repository.WebhookInboxRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -26,16 +28,19 @@ public class GithubWebhookService {
 
     private static final Logger log = LoggerFactory.getLogger(GithubWebhookService.class);
     private final WebhookInboxRepository webhookInboxRepository;
+    private final GithubInstallationRepository installationRepository;
     private final ApplicationEventPublisher eventPublisher;
     private final ObjectMapper objectMapper;
     private final String webhookSecret;
 
     public GithubWebhookService(
             WebhookInboxRepository webhookInboxRepository,
+            GithubInstallationRepository installationRepository,
             ApplicationEventPublisher eventPublisher,
             ObjectMapper objectMapper,
             @Value("${forgeflow.github.webhook-secret:}") String webhookSecret) {
         this.webhookInboxRepository = webhookInboxRepository;
+        this.installationRepository = installationRepository;
         this.eventPublisher = eventPublisher;
         this.objectMapper = objectMapper;
         this.webhookSecret = webhookSecret != null ? webhookSecret : "";
@@ -124,10 +129,13 @@ public class GithubWebhookService {
             );
             webhookInboxRepository.save(inboxDoc);
 
-            // 2. Filter for labeled issues: "issues" event with action "labeled"
-            if ("issues".equalsIgnoreCase(eventType) && "labeled".equalsIgnoreCase(action)) {
-                String orgId = repoFullName.contains("/") ? repoFullName.split("/")[0] : "demo-org";
+            // 2. Resolve organizationId from connected GitHub installation if present
+            String orgId = installationRepository.findFirstByRepositoriesFullName(repoFullName)
+                    .map(com.forgeflow.api.model.GithubInstallationDocument::getOrganizationId)
+                    .orElseGet(() -> repoFullName.contains("/") ? repoFullName.split("/")[0] : "demo-org");
 
+            // 3. Handle labeled issues: "issues" event with action "labeled"
+            if ("issues".equalsIgnoreCase(eventType) && "labeled".equalsIgnoreCase(action)) {
                 GithubIssueLabeledEvent event = new GithubIssueLabeledEvent(
                         deliveryId,
                         repoFullName,
@@ -139,7 +147,6 @@ public class GithubWebhookService {
                         orgId
                 );
 
-                // Publish internal event
                 eventPublisher.publishEvent(event);
 
                 inboxDoc.setStatus("PROCESSED");
@@ -149,10 +156,77 @@ public class GithubWebhookService {
                 return new WebhookResult(true, "Event accepted and published for label: " + labelName, inboxDoc);
             }
 
+            // 4. Handle Dependabot alerts: "dependabot_alert" (created / reopened)
+            if ("dependabot_alert".equalsIgnoreCase(eventType)
+                    && ("created".equalsIgnoreCase(action) || "reopened".equalsIgnoreCase(action) || "auto_reopened".equalsIgnoreCase(action))) {
+                JsonNode alert = root.path("alert");
+                int alertNumber = alert.path("number").asInt(0);
+                String severity = alert.path("security_advisory").path("severity")
+                        .asText(alert.path("security_vulnerability").path("severity").asText("high"));
+                String pkgName = alert.path("dependency").path("package").path("name").asText("dependency");
+                String summaryText = alert.path("security_advisory").path("summary")
+                        .asText("Dependabot alert for " + pkgName + " (" + severity + ")");
+
+                summary.put("severity", severity);
+                summary.put("package", pkgName);
+                summary.put("issueTitle", summaryText);
+                inboxDoc.setIssueNumber(alertNumber > 0 ? alertNumber : null);
+                inboxDoc.setPayloadSummary(summary);
+
+                eventPublisher.publishEvent(new GithubAutomationEvent(
+                        deliveryId,
+                        repoFullName,
+                        "dependabot_alert",
+                        severity,
+                        alertNumber > 0 ? alertNumber : 1,
+                        "[Dependabot " + severity.toUpperCase() + "] " + summaryText,
+                        alert.path("security_advisory").path("description").asText(""),
+                        sender,
+                        orgId
+                ));
+
+                inboxDoc.setStatus("PROCESSED");
+                inboxDoc.setProcessedAt(Instant.now());
+                webhookInboxRepository.save(inboxDoc);
+
+                return new WebhookResult(true, "Dependabot alert accepted (" + severity + ")", inboxDoc);
+            }
+
+            // 5. Handle Pull Request opened / synchronized
+            if ("pull_request".equalsIgnoreCase(eventType)
+                    && ("opened".equalsIgnoreCase(action) || "synchronize".equalsIgnoreCase(action) || "reopened".equalsIgnoreCase(action))) {
+                JsonNode pr = root.path("pull_request");
+                int prNumber = pr.path("number").asInt(root.path("number").asInt(0));
+                String prTitle = pr.path("title").asText("PR #" + prNumber);
+                String prBody = pr.path("body").asText("");
+
+                summary.put("issueTitle", prTitle);
+                inboxDoc.setIssueNumber(prNumber > 0 ? prNumber : null);
+                inboxDoc.setPayloadSummary(summary);
+
+                eventPublisher.publishEvent(new GithubAutomationEvent(
+                        deliveryId,
+                        repoFullName,
+                        "pull_request.opened",
+                        action,
+                        prNumber > 0 ? prNumber : 1,
+                        prTitle,
+                        prBody,
+                        sender,
+                        orgId
+                ));
+
+                inboxDoc.setStatus("PROCESSED");
+                inboxDoc.setProcessedAt(Instant.now());
+                webhookInboxRepository.save(inboxDoc);
+
+                return new WebhookResult(true, "Pull request event accepted (#" + prNumber + ")", inboxDoc);
+            }
+
             inboxDoc.setStatus("IGNORED");
             inboxDoc.setProcessedAt(Instant.now());
             webhookInboxRepository.save(inboxDoc);
-            return new WebhookResult(true, "Webhook received but not an 'issues.labeled' event", inboxDoc);
+            return new WebhookResult(true, "Webhook received (" + eventType + "." + action + ") — no automation trigger matched", inboxDoc);
 
         } catch (Exception e) {
             log.error("Failed to parse GitHub webhook: {}", e.getMessage(), e);

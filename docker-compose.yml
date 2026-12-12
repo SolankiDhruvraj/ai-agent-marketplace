@@ -1,10 +1,3 @@
-# Forgeflow — free local development infrastructure
-# Run:  docker compose up -d
-# Stop: docker compose down
-#
-# All services here are 100% free and open source.
-# For production, use MongoDB Atlas free tier (512 MB) and Grafana Cloud free tier.
-
 version: "3.9"
 
 services:

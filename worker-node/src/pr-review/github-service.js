@@ -1,4 +1,5 @@
 import { Octokit } from '@octokit/rest';
+import { resolveIssueDiffLocation } from './analysis-engine.js';
 
 const octokit = new Octokit({
   auth: process.env.GH_TOKEN
@@ -146,23 +147,118 @@ export async function getPullRequestFiles({ owner, repo, pullNumber, maxPages = 
 }
 
 
-export async function postPullRequestReview({ owner, repo, pullNumber, event, body }) {
+export async function postPullRequestReview({ owner, repo, pullNumber, event, body, comments = [], commitId = null }) {
   if (!process.env.GH_TOKEN) {
     throw new Error('GH_TOKEN is not set — cannot post GitHub review');
   }
 
-  const { data } = await octokit.rest.pulls.createReview({
+  let resolvedCommitId = commitId;
+  if (comments.length > 0 && !resolvedCommitId) {
+    const refs = await getPullRequestRefs({ owner, repo, pullNumber });
+    resolvedCommitId = refs.headSha;
+  }
+
+  const payload = {
     owner,
     repo,
     pull_number: pullNumber,
     event,
-    body
-  });
-
-  return {
-    reviewId: data.id,
-    htmlUrl: data.html_url
+    body,
+    ...(resolvedCommitId ? { commit_id: resolvedCommitId } : {}),
+    ...(comments.length > 0 ? { comments } : {})
   };
+
+  try {
+    const { data } = await octokit.rest.pulls.createReview(payload);
+    return {
+      reviewId: data.id,
+      htmlUrl: data.html_url,
+      inlineCommentsPosted: comments.length
+    };
+  } catch (err) {
+    const status = err?.status || err?.response?.status;
+    if (status === 422 && comments.length > 0) {
+      console.warn(`[GitHub] Inline comment line resolution failed (422): ${err.message}. Falling back to summary-only review.`);
+      const { data } = await octokit.rest.pulls.createReview({
+        owner,
+        repo,
+        pull_number: pullNumber,
+        event,
+        body
+      });
+      return {
+        reviewId: data.id,
+        htmlUrl: data.html_url,
+        inlineCommentsPosted: 0
+      };
+    }
+    throw err;
+  }
+}
+
+function formatCategoryBadge(category) {
+  switch (category) {
+    case 'SECURITY_DIFF': return '🔒 Security Change';
+    case 'CODE_ALIGNMENT': return '📐 Code Alignment';
+    case 'OPTIMIZATION': return '⚡ Optimization';
+    case 'SECURITY': return '🛡️ Security';
+    case 'BUG_LOGIC': return '🐛 Bug / Logic';
+    case 'PERFORMANCE': return '🚀 Performance';
+    default: return `🔍 ${category}`;
+  }
+}
+
+export function buildInlineReviewComments({ files = [], issues = [] }) {
+  const fileMap = new Map(files.map((f) => [f.filename, f]));
+  const severityIcon = { HIGH: '🔴', MEDIUM: '🟡', LOW: '🔵' };
+  const grouped = new Map();
+
+  for (const issue of issues) {
+    if (!issue.file) continue;
+    const file = fileMap.get(issue.file);
+    if (!file?.patch) continue;
+
+    const loc = (issue.line && issue.side)
+      ? { line: issue.line, side: issue.side }
+      : resolveIssueDiffLocation(file, issue);
+
+    if (!loc || !loc.line) continue;
+
+    const icon = severityIcon[issue.severity] || '🔵';
+    const catBadge = formatCategoryBadge(issue.category);
+    const fix = issue.aiFixCode || issue.fixCode;
+    const explanation = issue.aiExplanation || issue.suggestion;
+
+    const parts = [
+      `**${icon} ${issue.severity} · ${catBadge}** — \`${issue.type}\``,
+      ``,
+      issue.message
+    ];
+
+    if (explanation) {
+      parts.push(``, `> 💡 ${explanation}`);
+    }
+
+    if (fix) {
+      parts.push(``, `**Suggested Fix:**`, `\`\`\`js`, fix.trim(), `\`\`\``);
+    }
+
+    const commentText = parts.join('\n');
+    const key = `${issue.file}::${loc.side}::${loc.line}`;
+
+    if (grouped.has(key)) {
+      grouped.get(key).body += `\n\n---\n\n${commentText}`;
+    } else {
+      grouped.set(key, {
+        path: issue.file,
+        line: loc.line,
+        side: loc.side,
+        body: commentText
+      });
+    }
+  }
+
+  return Array.from(grouped.values());
 }
 
 export async function postPullRequestComment({ owner, repo, pullNumber, body }) {
@@ -210,19 +306,19 @@ export async function createDraftRelease({ owner, repo, tagName, targetCommitish
   };
 }
 
-export function buildReviewBody({ summary, issues, riskScore }) {
+export function buildReviewBody({ summary, issues, riskScore, shouldReject = true, inlineCount = 0 }) {
+  const effectiveRiskScore = riskScore ?? summary?.riskScore ?? 0;
   const HIGH = issues.filter((i) => i.severity === 'HIGH');
   const MEDIUM = issues.filter((i) => i.severity === 'MEDIUM');
   const LOW = issues.filter((i) => i.severity === 'LOW');
-
-  const severityIcon = { HIGH: '🔴', MEDIUM: '🟡', LOW: '🔵' };
 
   function renderIssues(list) {
     return list
       .map((i) => {
         const fix = i.suggestion || '';
+        const lineSuffix = i.line ? `:${i.line}` : '';
         return (
-          `- **[${i.category}] ${i.type}** in \`${i.file || 'unknown'}\`\n` +
+          `- **[${i.category}] ${i.type}** in \`${i.file || 'unknown'}${lineSuffix}\`\n` +
           `  > ${i.message}\n` +
           (fix ? `  > 💡 _${fix}_\n` : '')
         );
@@ -242,19 +338,25 @@ export function buildReviewBody({ summary, issues, riskScore }) {
     sections.push(`### 🔵 LOW Severity (${LOW.length})\n\n${renderIssues(LOW)}`);
   }
 
+  const heading = shouldReject
+    ? `## 🤖 AI Code Review — Changes Requested`
+    : `## 🤖 AI Code Review — Inline Diff Insights`;
+
+  const banner = shouldReject
+    ? `> **Risk Score: ${effectiveRiskScore}** — This PR has been automatically flagged because its risk score exceeds the merge threshold.`
+    : `> **Risk Score: ${effectiveRiskScore}** — ${inlineCount} inline comment(s) posted on the diff snippets below.`;
+
   return [
-    `## 🤖 AI Code Review — Changes Requested`,
+    heading,
     ``,
-    `> **Risk Score: ${riskScore}** — This PR has been automatically flagged because its risk score exceeds the merge threshold.`,
-    `> Please address the issues below before merging.`,
+    banner,
     ``,
     `**Summary:** ${summary.totalIssues} issue(s) found across ${summary.filesAffected.length} file(s).`,
     ``,
     sections.join('\n\n'),
     ``,
     `---`,
-    `_This review was posted automatically by the AI Code Review Assistant. ` +
-    `Fix the issues above and re-run the analysis to clear this review._`
+    `_This review was posted automatically by Forgeflow AI Code Review._`
   ].join('\n');
 }
 

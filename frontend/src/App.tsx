@@ -5,6 +5,7 @@ import {
   Sparkles, Terminal, UserCheck, X, Zap, Cpu, Award, Webhook, RefreshCw, FileSearch
 } from 'lucide-react'
 import { PrReviewView } from './PrReviewView'
+import { GithubOnboardingView } from './GithubOnboardingView'
 import './styles.css'
 
 type MarketplaceAgent = {
@@ -136,8 +137,9 @@ const fallbackMarketplace: MarketplaceAgent[] = [
 const statusLabel = (status: string) => status.replaceAll('_', ' ').toLowerCase().replace(/\b\w/g, x => x.toUpperCase())
 
 function App() {
-  // Navigation: 'marketplace' (public, no auth) or 'workspace' (customer portal, auth required) or 'pr-reviews'
-  const [activeTab, setActiveTab] = useState<'marketplace' | 'workspace' | 'pr-reviews'>('marketplace')
+  // Navigation: 'marketplace' | 'workspace' | 'pr-reviews' | 'github'
+  const [activeTab, setActiveTab] = useState<'marketplace' | 'workspace' | 'pr-reviews' | 'github'>('marketplace')
+  const [connectedRepos, setConnectedRepos] = useState<string[]>([])
 
   // Authentication State persisted in localStorage
   const [authToken, setAuthToken] = useState<string>(() => localStorage.getItem('forgeflow_token') || '')
@@ -256,10 +258,48 @@ function App() {
       if (workersRes.ok) setWorkers(await workersRes.json())
       if (webhooksRes.ok) setWebhooks(await webhooksRes.json())
       if (budgetRes.ok) setBudgetInfo(await budgetRes.json())
+      const reposRes = await fetch('/api/github/repos', { headers: { 'X-Org-Id': currentOrg || 'demo-org' } })
+      if (reposRes.ok) {
+        const repoObjs = await reposRes.json()
+        setConnectedRepos(repoObjs.map((r: any) => r.fullName))
+      }
     } catch {
       // Fallback
     }
   }
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search)
+    const installationIdParam = params.get('installation_id')
+    const codeParam = params.get('code')
+    const setupAction = params.get('setup_action')
+    const stateParam = params.get('state')
+
+    if (installationIdParam || codeParam) {
+      const targetOrg = stateParam || currentOrg || 'demo-org'
+      fetch('/api/github/callback', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Org-Id': targetOrg },
+        body: JSON.stringify({
+          code: codeParam,
+          installationId: installationIdParam ? Number(installationIdParam) : null,
+          setupAction,
+          state: targetOrg
+        })
+      })
+        .then(r => (r.ok ? r.json() : Promise.reject()))
+        .then(inst => {
+          setActiveTab('github')
+          setNotice(`Connected GitHub App installation #${inst.installationId} (${inst.accountLogin})`)
+          window.history.replaceState({}, document.title, window.location.pathname)
+          loadUserData()
+        })
+        .catch(() => {
+          setNotice('GitHub OAuth callback failed. Please try connecting again.')
+          window.history.replaceState({}, document.title, window.location.pathname)
+        })
+    }
+  }, [])
 
   useEffect(() => {
     loadMarketplace()
@@ -381,6 +421,12 @@ function App() {
           >
             <FileSearch size={14} style={{ verticalAlign: 'middle', marginRight: 4 }}/> PR Insights & Review
           </button>
+          <button
+            className={`nav-tab-btn ${activeTab === 'github' ? 'active' : ''}`}
+            onClick={() => setActiveTab('github')}
+          >
+            <GitFork size={14} style={{ verticalAlign: 'middle', marginRight: 4 }}/> GitHub App
+          </button>
         </div>
 
         {/* Auth status & controls */}
@@ -404,15 +450,13 @@ function App() {
               <LogIn size={15}/> Sign In / Workspace Login
             </button>
           )}
-          <a
+          <button
             className="ghost"
-            href="https://github.com/apps/forgeflow-agent-dhruv/installations/new"
-            target="_blank"
-            rel="noreferrer"
-            style={{ textDecoration: 'none', display: 'inline-flex', alignItems: 'center', gap: 6 }}
+            onClick={() => setActiveTab('github')}
+            style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}
           >
-            <GitFork size={16}/> Connect GitHub
-          </a>
+            <GitFork size={16}/> {connectedRepos.length > 0 ? `GitHub (${connectedRepos.length} repos)` : 'Connect GitHub'}
+          </button>
         </div>
       </nav>
 
@@ -747,6 +791,21 @@ function App() {
         <PrReviewView />
       )}
 
+      {/* ========================================================================= */}
+      {/* TAB 4: 1-CLICK GITHUB APP ONBOARDING & PER-REPO AUTOMATION RULES          */}
+      {/* ========================================================================= */}
+      {activeTab === 'github' && (
+        <GithubOnboardingView
+          orgId={currentOrg || 'demo-org'}
+          onNotify={msg => setNotice(msg)}
+          onSelectRepoForDispatch={repoFullName => {
+            setForm(f => ({ ...f, repository: repoFullName }))
+            setActiveTab('workspace')
+            setOpenDispatchModal(true)
+          }}
+        />
+      )}
+
       {/* Toast Notification */}
       {notice && (
         <div className="toast">
@@ -867,10 +926,17 @@ function App() {
             <label>
               Repository (Owner/Name)
               <input
+                list="connected-repos-list"
                 value={form.repository}
                 onChange={e => setForm({ ...form, repository: e.target.value })}
+                placeholder="owner/repo"
                 required
               />
+              <datalist id="connected-repos-list">
+                {connectedRepos.map(repo => (
+                  <option key={repo} value={repo} />
+                ))}
+              </datalist>
             </label>
 
             <label>

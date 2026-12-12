@@ -1,8 +1,24 @@
 import React, { useState, useEffect } from 'react'
 import {
   ShieldAlert, CheckCircle, RefreshCw, MessageSquare, Play,
-  Send, ExternalLink, Code2, AlertTriangle, X
+  Send, ExternalLink, Code2, X, GitCompare, Zap, Lock
 } from 'lucide-react'
+
+const DIFF_CATEGORIES = new Set(['CODE_ALIGNMENT', 'SECURITY_DIFF', 'OPTIMIZATION'])
+
+function categoryIcon(category: string) {
+  if (category === 'SECURITY_DIFF') return <Lock size={13} style={{ color: '#dc2626', marginRight: 4, verticalAlign: 'middle' }} />
+  if (category === 'CODE_ALIGNMENT') return <GitCompare size={13} style={{ color: '#d97706', marginRight: 4, verticalAlign: 'middle' }} />
+  if (category === 'OPTIMIZATION') return <Zap size={13} style={{ color: '#2563eb', marginRight: 4, verticalAlign: 'middle' }} />
+  return <ShieldAlert size={13} style={{ color: '#7a8883', marginRight: 4, verticalAlign: 'middle' }} />
+}
+
+function categoryLabel(category: string) {
+  if (category === 'SECURITY_DIFF') return { label: '🔒 Security Change', bg: '#fef2f2', border: '#fecaca', text: '#991b1b' }
+  if (category === 'CODE_ALIGNMENT') return { label: '📐 Code Alignment', bg: '#fffbeb', border: '#fde68a', text: '#92400e' }
+  if (category === 'OPTIMIZATION') return { label: '⚡ Optimization', bg: '#eff6ff', border: '#bfdbfe', text: '#1d4ed8' }
+  return { label: category, bg: '#f4f7f5', border: '#c9d8d1', text: '#1a2420' }
+}
 
 interface Issue {
   id: string
@@ -10,6 +26,8 @@ interface Issue {
   type: string
   severity: 'HIGH' | 'MEDIUM' | 'LOW'
   file?: string
+  line?: number
+  side?: 'LEFT' | 'RIGHT'
   message: string
   codeSnippet?: string
   fixCode?: string
@@ -28,6 +46,7 @@ interface PRReview {
   createdAt: string
   githubReviewStatus?: string
   githubReviewUrl?: string
+  inlineCommentsCount?: number
   summary: {
     totalIssues: number
     riskScore: number
@@ -47,6 +66,116 @@ interface PRReview {
 interface ChatMessage {
   role: 'user' | 'assistant'
   text: string
+}
+
+interface IssueCardProps {
+  issue: Issue
+  fixingId: string | null
+  onApplyFix: (issue: Issue) => void
+  isDiff?: boolean
+}
+
+function IssueCard({ issue, fixingId, onApplyFix, isDiff = false }: IssueCardProps) {
+  const severityBorderColor = issue.severity === 'HIGH' ? '#dc2626' : issue.severity === 'MEDIUM' ? '#d97706' : '#0284c7'
+  const { bg: catBg } = isDiff ? categoryLabel(issue.category) : { bg: '#ffffff' }
+
+  return (
+    <div style={{
+      border: '1px solid #e1e9e5',
+      borderLeft: `4px solid ${severityBorderColor}`,
+      borderRadius: 10,
+      padding: 16,
+      background: isDiff ? catBg : '#ffffff'
+    }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 8 }}>
+        <div style={{ flex: 1, minWidth: 0 }}>
+          <span style={{ fontSize: 10, fontWeight: 800, textTransform: 'uppercase', color: '#7a8883' }}>
+            {isDiff && categoryIcon(issue.category)}
+            {issue.category} · {issue.type} {issue.file && `(${issue.file}${issue.line ? `:${issue.line}` : ''})`}
+          </span>
+          <h4 style={{ margin: '4px 0 0 0', fontSize: 14, color: '#1a2420' }}>
+            {issue.message}
+          </h4>
+        </div>
+        <span style={{
+          flexShrink: 0,
+          fontSize: 10,
+          fontWeight: 800,
+          padding: '2px 8px',
+          borderRadius: 4,
+          marginLeft: 10,
+          background: issue.severity === 'HIGH' ? '#fee2e2' : issue.severity === 'MEDIUM' ? '#fef3c7' : '#e0f2fe',
+          color: issue.severity === 'HIGH' ? '#991b1b' : issue.severity === 'MEDIUM' ? '#92400e' : '#0369a1'
+        }}>
+          {issue.severity}
+        </span>
+      </div>
+
+      {issue.codeSnippet && (
+        isDiff ? (
+          <div style={{ marginTop: 10, borderRadius: 8, overflow: 'hidden', border: '1px solid #d1d5db' }}>
+            <div style={{ background: '#374151', padding: '4px 10px', fontSize: 10, color: '#9ca3af', fontWeight: 700 }}>
+              DIFF CONTEXT
+            </div>
+            <pre style={{
+              margin: 0, padding: 10, fontSize: 11, fontFamily: 'monospace',
+              background: '#1e1e1e', overflowX: 'auto', whiteSpace: 'pre-wrap'
+            }}>
+              {issue.codeSnippet.split('\n').map((line, i) => (
+                <div key={i} style={{
+                  color: line.startsWith('// REMOVED') || line.startsWith('-') ? '#fca5a5'
+                    : line.startsWith('// ADDED') || line.startsWith('+') ? '#86efac'
+                      : '#e5e7eb',
+                  background: line.startsWith('// REMOVED') || line.startsWith('-') ? 'rgba(239,68,68,0.1)'
+                    : line.startsWith('// ADDED') || line.startsWith('+') ? 'rgba(34,197,94,0.1)'
+                      : 'transparent'
+                }}>
+                  {line}
+                </div>
+              ))}
+            </pre>
+          </div>
+        ) : (
+          <div style={{ marginTop: 10, background: '#1c2421', borderRadius: 8, padding: 10, overflowX: 'auto' }}>
+            <div style={{ fontSize: 10, color: '#889891', marginBottom: 4, fontWeight: 700 }}>VULNERABLE CONTEXT</div>
+            <pre style={{ margin: 0, color: '#f8faf9', fontSize: 11, fontFamily: 'monospace' }}><code>{issue.codeSnippet}</code></pre>
+          </div>
+        )
+      )}
+
+      {(issue.aiFixCode || issue.fixCode) && (
+        <div style={{ marginTop: 10, background: '#f4fbf7', border: '1px solid #c9e8d7', borderRadius: 8, padding: 12 }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+            <span style={{ fontSize: 11, fontWeight: 700, color: '#166534' }}>
+              {isDiff ? 'Suggested Fix' : 'AI Remediation Patch'}
+            </span>
+            <button
+              className="primary compact"
+              style={{ fontSize: 11, padding: '4px 10px' }}
+              onClick={() => onApplyFix(issue)}
+              disabled={fixingId === issue.id}
+            >
+              <Code2 size={12} /> {fixingId === issue.id ? 'Committing...' : 'Apply AI Fix (Commit)'}
+            </button>
+          </div>
+          <pre style={{ margin: 0, color: '#14532d', fontSize: 11, fontFamily: 'monospace', overflowX: 'auto' }}>
+            <code>{issue.aiFixCode || issue.fixCode}</code>
+          </pre>
+        </div>
+      )}
+
+      {issue.aiSuggestedTests && (
+        <div style={{ marginTop: 10, background: '#f0f9ff', border: '1px solid #bae6fd', borderRadius: 8, padding: 12 }}>
+          <div style={{ fontSize: 11, fontWeight: 700, color: '#0369a1', marginBottom: 6 }}>
+            🧪 Automated Unit Test Suite
+          </div>
+          <pre style={{ margin: 0, color: '#0c4a6e', fontSize: 11, fontFamily: 'monospace', overflowX: 'auto' }}>
+            <code>{issue.aiSuggestedTests}</code>
+          </pre>
+        </div>
+      )}
+    </div>
+  )
 }
 
 export function PrReviewView() {
@@ -375,6 +504,9 @@ export function PrReviewView() {
                   <div style={{ fontSize: 12, color: '#5f6f67', marginTop: 4 }}>
                     Status: <b style={{ color: selectedReview.status === 'REJECTED' ? '#dc2626' : '#166534' }}>{selectedReview.status}</b>
                     {' '}• {selectedReview.files?.length || 0} Files Changed • {selectedReview.issues?.length || 0} Total Violations
+                    {typeof selectedReview.inlineCommentsCount === 'number' && selectedReview.inlineCommentsCount > 0 && (
+                      <> • <b style={{ color: '#256553' }}>{selectedReview.inlineCommentsCount} GitHub inline comment(s)</b></>
+                    )}
                   </div>
                 </div>
 
@@ -416,75 +548,43 @@ export function PrReviewView() {
                     <div style={{ fontSize: 12, marginTop: 4, color: '#4b7561' }}>This pull request passed all safety, bug, performance, and complexity checks.</div>
                   </div>
                 ) : (
-                  selectedReview.issues.map(issue => (
-                    <div key={issue.id} style={{
-                      border: '1px solid #e1e9e5',
-                      borderLeft: `4px solid ${issue.severity === 'HIGH' ? '#dc2626' : issue.severity === 'MEDIUM' ? '#d97706' : '#0284c7'}`,
-                      borderRadius: 10,
-                      padding: 16,
-                      background: '#ffffff'
-                    }}>
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 8 }}>
-                        <div>
-                          <span style={{ fontSize: 10, fontWeight: 800, textTransform: 'uppercase', color: '#7a8883' }}>
-                            {issue.category} · {issue.type} {issue.file && `(${issue.file})`}
-                          </span>
-                          <h4 style={{ margin: '4px 0 0 0', fontSize: 14, color: '#1a2420' }}>
-                            {issue.message}
-                          </h4>
+                        <>
+                          {/* ── Classical AST Issues ── */}
+                          {selectedReview.issues.filter(i => !DIFF_CATEGORIES.has(i.category)).length > 0 && (
+                            <div>
+                              <div style={{ fontSize: 12, fontWeight: 700, color: '#5f6f67', textTransform: 'uppercase', letterSpacing: 1, marginBottom: 10 }}>
+                                🔍 Static AST Analysis — {selectedReview.issues.filter(i => !DIFF_CATEGORIES.has(i.category)).length} issue(s)
                         </div>
-                        <span style={{
-                          fontSize: 10,
-                          fontWeight: 800,
-                          padding: '2px 8px',
-                          borderRadius: 4,
-                          background: issue.severity === 'HIGH' ? '#fee2e2' : issue.severity === 'MEDIUM' ? '#fef3c7' : '#e0f2fe',
-                          color: issue.severity === 'HIGH' ? '#991b1b' : issue.severity === 'MEDIUM' ? '#92400e' : '#0369a1'
-                        }}>
-                          {issue.severity}
-                        </span>
-                      </div>
+                              <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+                                {selectedReview.issues.filter(i => !DIFF_CATEGORIES.has(i.category)).map(issue => (
+                                  <IssueCard key={issue.id} issue={issue} fixingId={fixingId} onApplyFix={handleApplyFix} />
+                                ))}
+                              </div>
+                            </div>
+                          )}
 
-                      {issue.codeSnippet && (
-                        <div style={{ marginTop: 10, background: '#1c2421', borderRadius: 8, padding: 10, overflowX: 'auto' }}>
-                          <div style={{ fontSize: 10, color: '#889891', marginBottom: 4, fontWeight: 700 }}>VULNERABLE CONTEXT</div>
-                          <pre style={{ margin: 0, color: '#f8faf9', fontSize: 11, fontFamily: 'monospace' }}><code>{issue.codeSnippet}</code></pre>
-                        </div>
-                      )}
-
-                      {(issue.aiFixCode || issue.fixCode) && (
-                        <div style={{ marginTop: 10, background: '#f4fbf7', border: '1px solid #c9e8d7', borderRadius: 8, padding: 12 }}>
-                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
-                            <span style={{ fontSize: 11, fontWeight: 700, color: '#166534' }}>
-                              AI Remediation Patch
-                            </span>
-                            <button
-                              className="primary compact"
-                              style={{ fontSize: 11, padding: '4px 10px' }}
-                              onClick={() => handleApplyFix(issue)}
-                              disabled={fixingId === issue.id}
-                            >
-                              <Code2 size={12}/> {fixingId === issue.id ? 'Committing...' : 'Apply AI Fix (Commit)'}
-                            </button>
+                          {(['SECURITY_DIFF', 'CODE_ALIGNMENT', 'OPTIMIZATION'] as const).map(cat => {
+                            const catIssues = selectedReview.issues.filter(i => i.category === cat)
+                            if (catIssues.length === 0) return null
+                            const { label, bg, border } = categoryLabel(cat)
+                            return (
+                              <div key={cat}>
+                                <div style={{
+                                  fontSize: 12, fontWeight: 700, color: '#1a2420',
+                                  textTransform: 'uppercase', letterSpacing: 1,
+                                  marginBottom: 10, display: 'flex', alignItems: 'center', gap: 6
+                                }}>
+                                  {categoryIcon(cat)} {label} — {catIssues.length} issue(s)
                           </div>
-                          <pre style={{ margin: 0, color: '#14532d', fontSize: 11, fontFamily: 'monospace', overflowX: 'auto' }}>
-                            <code>{issue.aiFixCode || issue.fixCode}</code>
-                          </pre>
-                        </div>
-                      )}
-
-                      {issue.aiSuggestedTests && (
-                        <div style={{ marginTop: 10, background: '#f0f9ff', border: '1px solid #bae6fd', borderRadius: 8, padding: 12 }}>
-                          <div style={{ fontSize: 11, fontWeight: 700, color: '#0369a1', marginBottom: 6 }}>
-                            🧪 Automated Unit Test Suite
-                          </div>
-                          <pre style={{ margin: 0, color: '#0c4a6e', fontSize: 11, fontFamily: 'monospace', overflowX: 'auto' }}>
-                            <code>{issue.aiSuggestedTests}</code>
-                          </pre>
-                        </div>
-                      )}
-                    </div>
-                  ))
+                                <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+                                  {catIssues.map(issue => (
+                                    <IssueCard key={issue.id} issue={issue} fixingId={fixingId} onApplyFix={handleApplyFix} isDiff />
+                                  ))}
+                                </div>
+                              </div>
+                            )
+                          })}
+                        </>
                 )}
               </div>
             </div>

@@ -1,4 +1,4 @@
-import { getPullRequestFiles, postPullRequestReview, buildReviewBody } from './github-service.js';
+import { getPullRequestFiles, postPullRequestReview, buildReviewBody, buildInlineReviewComments } from './github-service.js';
 import { runAllAnalyses } from './analysis-engine.js';
 import { enrichIssuesWithAI } from './ai-service.js';
 
@@ -92,19 +92,30 @@ export async function processReview({ owner, repo, pullNumber, startedAt }) {
 
     let githubReviewStatus = null;
     let githubReviewUrl = null;
+    let inlineCommentsCount = 0;
 
-    if (shouldReject) {
+    if (issuesWithAI.length > 0) {
       try {
-        const body = buildReviewBody({ summary, issues: issuesWithAI });
+        const inlineComments = buildInlineReviewComments({ files, issues: issuesWithAI });
+        const body = buildReviewBody({
+          summary,
+          issues: issuesWithAI,
+          riskScore: summary.riskScore,
+          shouldReject,
+          inlineCount: inlineComments.length
+        });
         const reviewResponse = await postPullRequestReview({
           owner,
           repo,
           pullNumber,
-          event: 'REQUEST_CHANGES',
-          body
+          event: shouldReject ? 'REQUEST_CHANGES' : 'COMMENT',
+          body,
+          comments: inlineComments
         });
-        githubReviewStatus = 'REJECTED';
-        githubReviewUrl = reviewResponse?.html_url || null;
+        githubReviewStatus = shouldReject ? 'REJECTED' : 'COMMENTED';
+        githubReviewUrl = reviewResponse?.htmlUrl || null;
+        inlineCommentsCount = reviewResponse?.inlineCommentsPosted || 0;
+        console.log(`[Processor] Posted GitHub review (${githubReviewStatus}) with ${inlineCommentsCount} inline comment(s)`);
       } catch (err) {
         console.error(`[Processor] Failed to post GitHub review:`, err.message);
       }
@@ -123,7 +134,8 @@ export async function processReview({ owner, repo, pullNumber, startedAt }) {
       summary,
       errorMessage: null,
       githubReviewStatus,
-      githubReviewUrl
+      githubReviewUrl,
+      inlineCommentsCount
     };
 
     const key = makeKey(owner, repo, pullNumber);

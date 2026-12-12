@@ -47,6 +47,7 @@ public class SecurityConfig {
                         "/api/orchestration/**",
                         "/api/stream/**",
                         "/api/pr-reviews/**",
+                        "/api/github/**",
                         "/actuator/**"
                 ).permitAll()
                 .anyRequest().authenticated()

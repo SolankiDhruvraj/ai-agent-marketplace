@@ -850,6 +850,451 @@ function detectCodeDuplication(files) {
   return issues;
 }
 
+function parseDiffHunks(patch) {
+  if (!patch) return { removed: [], added: [], hunks: [], entries: [] };
+
+  const lines = patch.split('\n');
+  const hunks = [];
+  let currentHunk = null;
+  const allRemoved = [];
+  const allAdded = [];
+  const entries = [];
+  let oldLine = 0;
+  let newLine = 0;
+
+  for (const line of lines) {
+    const hunkMatch = line.match(/^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/);
+    if (hunkMatch) {
+      if (currentHunk) hunks.push(currentHunk);
+      oldLine = parseInt(hunkMatch[1], 10);
+      newLine = parseInt(hunkMatch[3], 10);
+      currentHunk = {
+        oldStart: oldLine,
+        oldLines: parseInt(hunkMatch[2] ?? '1', 10),
+        newStart: newLine,
+        newLines: parseInt(hunkMatch[4] ?? '1', 10),
+        removed: [],
+        added: []
+      };
+      continue;
+    }
+
+    if (!currentHunk) continue;
+
+    if (line.startsWith('-') && !line.startsWith('---')) {
+      const content = line.slice(1);
+      currentHunk.removed.push(content);
+      allRemoved.push(content);
+      entries.push({ lineNumber: oldLine, side: 'LEFT', text: content });
+      oldLine += 1;
+    } else if (line.startsWith('+') && !line.startsWith('+++')) {
+      const content = line.slice(1);
+      currentHunk.added.push(content);
+      allAdded.push(content);
+      entries.push({ lineNumber: newLine, side: 'RIGHT', text: content });
+      newLine += 1;
+    } else if (!line.startsWith('\\')) {
+      // Context line present in both old and new file
+      entries.push({ lineNumber: newLine, side: 'RIGHT', text: line.startsWith(' ') ? line.slice(1) : line });
+      oldLine += 1;
+      newLine += 1;
+    }
+  }
+
+  if (currentHunk) hunks.push(currentHunk);
+  return { removed: allRemoved, added: allAdded, hunks, entries };
+}
+
+export function resolveIssueDiffLocation(file, issue) {
+  if (!file?.patch) return null;
+  const { entries, hunks } = parseDiffHunks(file.patch);
+  if (!entries.length) return null;
+
+  const snippetLines = (issue?.codeSnippet || '')
+    .split('\n')
+    .map((l) => l.trim())
+    .filter((l) =>
+      l.length > 0 &&
+      !l.startsWith('// REMOVED') &&
+      !l.startsWith('// ADDED') &&
+      !l.startsWith('// Guard checks REMOVED') &&
+      !l.startsWith('// Old:') &&
+      !l.startsWith('// New:')
+    );
+
+  const isRemovedIssue =
+    issue?.type === 'REMOVED_GUARD_CHECKS' ||
+    issue?.type === 'RATE_LIMITING_REMOVED' ||
+    issue?.type === 'AUTH_MIDDLEWARE_REMOVED' ||
+    issue?.type === 'INPUT_SANITIZATION_REMOVED';
+
+  const orderedEntries = isRemovedIssue
+    ? [...entries.filter((e) => e.side === 'LEFT'), ...entries.filter((e) => e.side === 'RIGHT')]
+    : [...entries.filter((e) => e.side === 'RIGHT'), ...entries.filter((e) => e.side === 'LEFT')];
+
+  for (const snippetLine of snippetLines) {
+    const exact = orderedEntries.find((e) => e.text.trim() === snippetLine);
+    if (exact) {
+      return { line: exact.lineNumber, side: exact.side };
+    }
+  }
+
+  for (const snippetLine of snippetLines) {
+    if (snippetLine.length < 6) continue;
+    const partial = orderedEntries.find((e) => e.text.trim().includes(snippetLine) || snippetLine.includes(e.text.trim()));
+    if (partial && partial.text.trim().length > 0) {
+      return { line: partial.lineNumber, side: partial.side };
+    }
+  }
+
+  // Fallback to the first added line (or first hunk line) in the diff
+  const firstAdded = entries.find((e) => e.side === 'RIGHT');
+  if (firstAdded) return { line: firstAdded.lineNumber, side: 'RIGHT' };
+  if (hunks[0]) return { line: hunks[0].newStart || 1, side: 'RIGHT' };
+  return null;
+}
+
+function classifyCodeStyle(lines) {
+  const joined = lines.join('\n');
+  const styles = new Set();
+
+  if (/try\s*{/.test(joined)) styles.add('try-catch');
+  if (/\.catch\s*\(/.test(joined)) styles.add('promise-catch');
+  if (/async\s+function|async\s+\(|async\s+\w+\s*=>/.test(joined)) styles.add('async');
+  if (/function\s+\w+\s*\(/.test(joined) && !/=>/.test(joined)) styles.add('function-declaration');
+  if (/const\s+\w+\s*=\s*(\(.*\)|[a-z_]\w*)\s*=>/.test(joined)) styles.add('arrow-function');
+  if (/class\s+\w+/.test(joined)) styles.add('class');
+  if (/console\.log/.test(joined)) styles.add('console-log');
+  if (/[a-z]_[a-z]/.test(joined)) styles.add('snake_case');
+  if (/[a-z][A-Z]/.test(joined)) styles.add('camelCase');
+  if (/require\s*\(/.test(joined)) styles.add('cjs-require');
+  if (/import\s+.*from\s+/.test(joined)) styles.add('esm-import');
+
+  return styles;
+}
+
+function detectCodeAlignmentIssues(file) {
+  const issues = [];
+  if (!shouldAnalyzeFile(file) || !file.patch) return issues;
+
+  const { removed, added, hunks } = parseDiffHunks(file.patch);
+  if (removed.length === 0 || added.length === 0) return issues;
+
+  const oldStyles = classifyCodeStyle(removed);
+  const newStyles = classifyCodeStyle(added);
+
+  // Error-handling style shift: try-catch → .catch()
+  if (oldStyles.has('try-catch') && newStyles.has('promise-catch') && !newStyles.has('try-catch')) {
+    issues.push(makeIssue({
+      category: 'CODE_ALIGNMENT',
+      type: 'ERROR_HANDLING_STYLE_DRIFT',
+      severity: SEVERITY.MEDIUM,
+      file: file.filename,
+      message: 'Error-handling style changed from try/catch to .catch() within this PR. Mixing styles breaks team conventions.',
+      suggestion: 'Decide on one error-handling pattern (async/await + try/catch is preferred) and apply it consistently.',
+      codeSnippet: `// REMOVED (old style)\n${removed.slice(0, 5).join('\n')}\n\n// ADDED (new style)\n${added.slice(0, 5).join('\n')}`,
+      fixCode: `// Align to try/catch pattern:\nasync function operation() {\n  try {\n    const result = await someCall();\n    return result;\n  } catch (err) {\n    console.error('operation failed:', err);\n    throw err;\n  }\n}`
+    }));
+  }
+
+  if (oldStyles.has('snake_case') && newStyles.has('camelCase') && !oldStyles.has('camelCase')) {
+    issues.push(makeIssue({
+      category: 'CODE_ALIGNMENT',
+      type: 'NAMING_CONVENTION_DRIFT',
+      severity: SEVERITY.LOW,
+      file: file.filename,
+      message: 'Variable naming convention changed from snake_case to camelCase within this diff.',
+      suggestion: 'Pick one naming convention for the codebase (JavaScript convention is camelCase) and apply uniformly.',
+      codeSnippet: `// REMOVED\n${removed.filter(l => /[a-z]_[a-z]/.test(l)).slice(0, 3).join('\n')}\n\n// ADDED\n${added.filter(l => /[a-z][A-Z]/.test(l)).slice(0, 3).join('\n')}`,
+      fixCode: null
+    }));
+  }
+
+  // Module system drift: mixing require() and ES import in same diff
+  if (oldStyles.has('esm-import') && newStyles.has('cjs-require')) {
+    issues.push(makeIssue({
+      category: 'CODE_ALIGNMENT',
+      type: 'MODULE_SYSTEM_DRIFT',
+      severity: SEVERITY.MEDIUM,
+      file: file.filename,
+      message: 'PR mixes ES module imports with CommonJS require() — this causes runtime errors in strict ESM environments.',
+      suggestion: 'Use ES module imports (import/export) consistently throughout the codebase.',
+      codeSnippet: `// ADDED (mixed)\n${added.filter(l => /require\s*\(/.test(l)).slice(0, 3).join('\n')}`,
+      fixCode: `// Before (CJS)\nconst fs = require('fs');\n\n// After (ESM)\nimport fs from 'fs';`
+    }));
+  }
+
+  if (oldStyles.has('class') && !newStyles.has('class') && newStyles.has('arrow-function')) {
+    issues.push(makeIssue({
+      category: 'CODE_ALIGNMENT',
+      type: 'COMPONENT_STYLE_DRIFT',
+      severity: SEVERITY.LOW,
+      file: file.filename,
+      message: 'File previously used class-based patterns; this change introduces arrow/function components inconsistently.',
+      suggestion: 'Migrate the entire file to functional style in one coherent commit rather than mixing.',
+      codeSnippet: `// Old: class pattern was removed\n// New: arrow function introduced\n${added.filter(l => /=>/.test(l)).slice(0, 3).join('\n')}`,
+      fixCode: null
+    }));
+  }
+
+  // Removed null/guard checks (safety regression)
+  const removedGuards = removed.filter(l =>
+    /if\s*\(.*==\s*null|if\s*\(!|if\s*\(.*===\s*undefined|if\s*\(.*\?\./.test(l)
+  );
+  const addedGuards = added.filter(l =>
+    /if\s*\(.*==\s*null|if\s*\(!|if\s*\(.*===\s*undefined|if\s*\(.*\?\./.test(l)
+  );
+
+  if (removedGuards.length > 0 && addedGuards.length < removedGuards.length) {
+    issues.push(makeIssue({
+      category: 'CODE_ALIGNMENT',
+      type: 'REMOVED_GUARD_CHECKS',
+      severity: SEVERITY.HIGH,
+      file: file.filename,
+      message: `${removedGuards.length} null/guard check(s) were removed without equivalent replacements. This risks runtime exceptions.`,
+      suggestion: 'Restore removed null/undefined guards or verify via TypeScript strict null checks.',
+      codeSnippet: `// Guard checks REMOVED:\n${removedGuards.slice(0, 4).join('\n')}`,
+      fixCode: `// Before (removed guard)\n${removedGuards[0] || ''}\n\n// Suggested: keep the guard or use optional chaining\nconst value = obj?.property ?? defaultValue;`
+    }));
+  }
+
+  return issues;
+}
+
+function detectSecurityDiff(file) {
+  const issues = [];
+  if (!shouldAnalyzeFile(file) || !file.patch) return issues;
+
+  const { removed, added } = parseDiffHunks(file.patch);
+  if (added.length === 0) return issues;
+
+  const addedJoined = added.join('\n');
+  const removedJoined = removed.join('\n');
+
+  // 1. CORS wildcard added
+  if (/cors\s*\(\s*\{[^}]*origin\s*:\s*['"]\*['"]/.test(addedJoined)) {
+    issues.push(makeIssue({
+      category: 'SECURITY_DIFF',
+      type: 'CORS_WILDCARD_ADDED',
+      severity: SEVERITY.HIGH,
+      file: file.filename,
+      message: 'CORS origin wildcard `*` added in this PR — allows any domain to make credentialed requests.',
+      suggestion: 'Restrict CORS to explicit trusted origins (e.g., `origin: ["https://app.example.com"]`).',
+      codeSnippet: added.filter(l => /cors/.test(l)).slice(0, 3).join('\n'),
+      fixCode: `// Before (dangerous)\napp.use(cors({ origin: '*' }));\n\n// After (safe)\nconst ALLOWED = ['https://app.example.com'];\napp.use(cors({ origin: (orig, cb) => cb(null, ALLOWED.includes(orig)) }));`
+    }));
+  }
+
+  // 2. dangerouslySetInnerHTML added (React XSS)
+  if (/dangerouslySetInnerHTML/.test(addedJoined)) {
+    issues.push(makeIssue({
+      category: 'SECURITY_DIFF',
+      type: 'DANGEROUS_INNER_HTML_ADDED',
+      severity: SEVERITY.HIGH,
+      file: file.filename,
+      message: '`dangerouslySetInnerHTML` introduced in this PR diff — bypasses React\'s XSS protection.',
+      suggestion: 'Sanitize HTML via DOMPurify before passing to dangerouslySetInnerHTML, or use textContent.',
+      codeSnippet: added.filter(l => /dangerouslySetInnerHTML/.test(l)).slice(0, 3).join('\n'),
+      fixCode: `import DOMPurify from 'dompurify';\n\n// Safe usage:\n<div dangerouslySetInnerHTML={{ __html: DOMPurify.sanitize(htmlContent) }} />`
+    }));
+  }
+
+  // 3. Hardcoded credentials added (token/key/password = "literal")
+  const credentialLines = added.filter(l =>
+    /(api[_-]?key|secret|password|token|private[_-]?key|auth[_-]?token)\s*[:=]\s*['"`][a-zA-Z0-9+/=_\-]{8,}/i.test(l) &&
+    !/process\.env/.test(l) &&
+    !/\/\//.test(l.trimStart())
+  );
+  if (credentialLines.length > 0) {
+    issues.push(makeIssue({
+      category: 'SECURITY_DIFF',
+      type: 'HARDCODED_CREDENTIAL_IN_DIFF',
+      severity: SEVERITY.HIGH,
+      file: file.filename,
+      message: `Hardcoded credential or secret found in ${credentialLines.length} added line(s). This will be committed to git history permanently.`,
+      suggestion: 'Remove immediately. Store secrets in .env files excluded from git and accessed via process.env.',
+      codeSnippet: credentialLines.slice(0, 2).join('\n'),
+      fixCode: `// NEVER commit secrets. Use:\nconst secret = process.env.MY_SECRET;\nif (!secret) throw new Error('MY_SECRET is not configured');`
+    }));
+  }
+
+  const removedRateLimiting = removed.some(l => /rateLimit|rate-limit|limiter|throttle/.test(l));
+  const addedRateLimiting = added.some(l => /rateLimit|rate-limit|limiter|throttle/.test(l));
+  if (removedRateLimiting && !addedRateLimiting) {
+    issues.push(makeIssue({
+      category: 'SECURITY_DIFF',
+      type: 'RATE_LIMITING_REMOVED',
+      severity: SEVERITY.HIGH,
+      file: file.filename,
+      message: 'Rate limiting middleware was removed in this PR without a replacement. API endpoints are now vulnerable to brute-force and DoS attacks.',
+      suggestion: 'Restore rate limiting middleware (e.g., express-rate-limit) or move it to an upstream API gateway.',
+      codeSnippet: removed.filter(l => /rateLimit|rate-limit|limiter|throttle/.test(l)).slice(0, 3).join('\n'),
+      fixCode: `import rateLimit from 'express-rate-limit';\nconst limiter = rateLimit({ windowMs: 15 * 60 * 1000, max: 100 });\napp.use(limiter);`
+    }));
+  }
+
+  // 5. Auth/session middleware removed
+  const removedAuth = removed.some(l => /authenticate|passport|verifyToken|requireAuth|isAuthenticated/.test(l));
+  const addedAuth = added.some(l => /authenticate|passport|verifyToken|requireAuth|isAuthenticated/.test(l));
+  if (removedAuth && !addedAuth) {
+    issues.push(makeIssue({
+      category: 'SECURITY_DIFF',
+      type: 'AUTH_MIDDLEWARE_REMOVED',
+      severity: SEVERITY.HIGH,
+      file: file.filename,
+      message: 'Authentication middleware removed in this diff. Protected routes may now be accessible without authentication.',
+      suggestion: 'Restore authentication middleware before the route handler or move auth to a gateway layer.',
+      codeSnippet: removed.filter(l => /authenticate|verifyToken|requireAuth|isAuthenticated/.test(l)).slice(0, 3).join('\n'),
+      fixCode: `// Restore auth guard:\nrouter.get('/protected', verifyToken, (req, res) => {\n  res.json({ data: 'secret' });\n});`
+    }));
+  }
+
+  if (/https/.test(removedJoined) && !/https/.test(addedJoined) && /http:\/\//.test(addedJoined)) {
+    issues.push(makeIssue({
+      category: 'SECURITY_DIFF',
+      type: 'HTTPS_ENFORCEMENT_REMOVED',
+      severity: SEVERITY.MEDIUM,
+      file: file.filename,
+      message: 'HTTPS references were removed and plain HTTP URLs added. Transmitting data over HTTP exposes it to interception.',
+      suggestion: 'Always use HTTPS for external requests and enforce HTTPS redirects in your server configuration.',
+      codeSnippet: added.filter(l => /http:\/\//.test(l)).slice(0, 3).join('\n'),
+      fixCode: null
+    }));
+  }
+
+  const removedValidation = removed.some(l => /sanitize|validate|escape|zod|joi|yup/.test(l));
+  const addedValidation = added.some(l => /sanitize|validate|escape|zod|joi|yup/.test(l));
+  if (removedValidation && !addedValidation) {
+    issues.push(makeIssue({
+      category: 'SECURITY_DIFF',
+      type: 'INPUT_SANITIZATION_REMOVED',
+      severity: SEVERITY.HIGH,
+      file: file.filename,
+      message: 'Input sanitization or validation logic was removed in this PR without replacement. Untrusted inputs flow unchecked.',
+      suggestion: 'Restore input validation using Zod, Joi, or express-validator before processing user data.',
+      codeSnippet: removed.filter(l => /sanitize|validate|escape|zod|joi/.test(l)).slice(0, 3).join('\n'),
+      fixCode: `import { z } from 'zod';\nconst schema = z.object({ id: z.string().uuid() });\nconst parsed = schema.safeParse(req.body);\nif (!parsed.success) return res.status(400).json(parsed.error);`
+    }));
+  }
+
+  return issues;
+}
+
+function detectOptimizationOpportunities(file) {
+  const issues = [];
+  if (!shouldAnalyzeFile(file) || !file.patch) return issues;
+
+  const { added } = parseDiffHunks(file.patch);
+  if (added.length === 0) return issues;
+
+  const addedJoined = added.join('\n');
+
+  // 1. N+1 query pattern: DB call or fetch inside a .map() / forEach loop
+  if (
+    /\.(map|forEach|for)\s*\(/.test(addedJoined) &&
+    /(await\s+\w+\.(find|findOne|findById|query|select|get|fetch)|await\s+fetch\s*\()/.test(addedJoined)
+  ) {
+    issues.push(makeIssue({
+      category: 'OPTIMIZATION',
+      type: 'N_PLUS_ONE_QUERY',
+      severity: SEVERITY.HIGH,
+      file: file.filename,
+      message: 'N+1 query pattern detected: database or HTTP call inside a loop. This performs one query per iteration instead of a single batch query.',
+      suggestion: 'Collect all IDs first, then fetch in one batched query (findManyByIds / Promise.all / SQL IN clause).',
+      codeSnippet: added.filter(l => /map|forEach|find|fetch/.test(l)).slice(0, 5).join('\n'),
+      fixCode: `// Before (N+1)\nconst results = await Promise.all(ids.map(id => db.findOne(id)));\n\n// After (batch)\nconst results = await db.findManyByIds(ids); // single DB call`
+    }));
+  }
+
+  // 2. Missing useCallback / useMemo for handler props in React
+  if (
+    /useEffect|useState/.test(addedJoined) &&
+    /onClick=\{[^}]*=>/u.test(addedJoined) &&
+    !/useCallback|useMemo/.test(addedJoined)
+  ) {
+    issues.push(makeIssue({
+      category: 'OPTIMIZATION',
+      type: 'MISSING_REACT_MEMOIZATION',
+      severity: SEVERITY.LOW,
+      file: file.filename,
+      message: 'Inline arrow functions used as props in a React component with state. This creates new function references on every render causing unnecessary re-renders.',
+      suggestion: 'Wrap handler functions with useCallback and expensive computations with useMemo.',
+      codeSnippet: added.filter(l => /onClick=\{/.test(l)).slice(0, 3).join('\n'),
+      fixCode: `import { useCallback } from 'react';\n\nconst handleClick = useCallback(() => {\n  doSomething(id);\n}, [id]);\n\n// Use in JSX:\n<button onClick={handleClick}>Click</button>`
+    }));
+  }
+
+  // 3. Synchronous JSON.parse / JSON.stringify on potentially large payloads inside a loop
+  if (
+    /JSON\.(parse|stringify)/.test(addedJoined) &&
+    /\.(map|forEach|reduce|filter)\s*\(/.test(addedJoined)
+  ) {
+    issues.push(makeIssue({
+      category: 'OPTIMIZATION',
+      type: 'HEAVY_SERIALIZATION_IN_LOOP',
+      severity: SEVERITY.MEDIUM,
+      file: file.filename,
+      message: 'JSON.parse/stringify called inside a loop on each iteration — CPU-intensive for large data sets.',
+      suggestion: 'Move serialization outside the loop or use streaming serializers for large payloads.',
+      codeSnippet: added.filter(l => /JSON\.(parse|stringify)/.test(l)).slice(0, 3).join('\n'),
+      fixCode: `// Before (slow)\nconst results = items.map(i => JSON.parse(i.payload));\n\n// After (parse once if structure is shared)\nconst results = JSON.parse(bulkPayload);`
+    }));
+  }
+
+  // 4. Array spread inside a loop (O(n²) allocation)
+  if (/\.\.\.(arr|list|items|results|data)\b/.test(addedJoined) && /\.(map|forEach|reduce)\s*\(/.test(addedJoined)) {
+    issues.push(makeIssue({
+      category: 'OPTIMIZATION',
+      type: 'SPREAD_IN_LOOP',
+      severity: SEVERITY.LOW,
+      file: file.filename,
+      message: 'Array spread (`...arr`) used in a reduce/map loop creates a new array every iteration — O(n²) memory allocation.',
+      suggestion: 'Use Array.push() or pre-allocate the result array when accumulating in a loop.',
+      codeSnippet: added.filter(l => /\.\.\.(arr|list|items|results|data)/.test(l)).slice(0, 3).join('\n'),
+      fixCode: `// Before (O(n²))\nconst all = items.reduce((acc, x) => [...acc, transform(x)], []);\n\n// After (O(n))\nconst all = [];\nfor (const x of items) all.push(transform(x));`
+    }));
+  }
+
+  // 5. Missing index hint / no pagination on large collection queries
+  if (
+    /\.(find|findAll|select|query)\s*\(/.test(addedJoined) &&
+    !/limit|take|skip|offset|paginate|cursor/.test(addedJoined)
+  ) {
+    issues.push(makeIssue({
+      category: 'OPTIMIZATION',
+      type: 'MISSING_PAGINATION',
+      severity: SEVERITY.MEDIUM,
+      file: file.filename,
+      message: 'Database query added without pagination (limit/offset/cursor). This will return all rows as the dataset grows, causing memory exhaustion.',
+      suggestion: 'Add limit/skip or cursor-based pagination to all collection queries.',
+      codeSnippet: added.filter(l => /\.(find|findAll|select|query)\s*\(/.test(l)).slice(0, 3).join('\n'),
+      fixCode: `// Before\nconst records = await db.find({});\n\n// After (paginated)\nconst records = await db.find({}).limit(50).skip(page * 50);\n// Or cursor-based:\nconst records = await db.find({ _id: { $gt: lastId } }).limit(50);`
+    }));
+  }
+
+  // 6. Unoptimised regex compiled inside a function call / loop
+  if (/new RegExp\s*\(/.test(addedJoined)) {
+    const inLoop =
+      added.some(l => /new RegExp\s*\(/.test(l)) &&
+      /(for|while|\.map|\.forEach|\.filter|\.reduce)/.test(addedJoined);
+
+    if (inLoop) {
+      issues.push(makeIssue({
+        category: 'OPTIMIZATION',
+        type: 'REGEX_RECOMPILE_IN_LOOP',
+        severity: SEVERITY.LOW,
+        file: file.filename,
+        message: '`new RegExp()` called inside a loop — regex is recompiled on every iteration. Move it outside the loop.',
+        suggestion: 'Declare the RegExp as a constant outside the loop so it is compiled once and reused.',
+        codeSnippet: added.filter(l => /new RegExp\s*\(/.test(l)).slice(0, 3).join('\n'),
+        fixCode: `// Before (recompiled per iteration)\nitems.forEach(i => { if (new RegExp(pattern).test(i)) {} });\n\n// After (compiled once)\nconst re = new RegExp(pattern);\nitems.forEach(i => { if (re.test(i)) {} });`
+      }));
+    }
+  }
+
+  return issues;
+}
+
 /**
  * Master Runner executing all analyses across PR files
  */
@@ -865,12 +1310,20 @@ export function runAllAnalyses(files) {
       ...detectCyclomaticComplexity(file),
       ...detectDependencyVulnerabilities(file),
       ...detectInputValidationIssues(file),
-      ...detectErrorHandlingIssues(file)
+      ...detectErrorHandlingIssues(file),
+      ...detectCodeAlignmentIssues(file),
+      ...detectSecurityDiff(file),
+      ...detectOptimizationOpportunities(file)
     );
   });
 
   const duplicationIssues = detectCodeDuplication(files);
-  const allIssues = [...perFileIssues, ...duplicationIssues];
+  const fileMap = new Map(files.map((f) => [f.filename, f]));
+  const allIssues = [...perFileIssues, ...duplicationIssues].map((issue) => {
+    const file = issue.file ? fileMap.get(issue.file) : null;
+    const loc = file ? resolveIssueDiffLocation(file, issue) : null;
+    return loc ? { ...issue, line: loc.line, side: loc.side } : issue;
+  });
 
   const severityCounts = {
     HIGH: 0,
