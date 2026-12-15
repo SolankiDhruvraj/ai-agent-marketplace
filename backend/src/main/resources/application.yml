@@ -36,6 +36,25 @@ forgeflow:
     client-secret: ${GITHUB_CLIENT_SECRET:}
     frontend-url: ${FRONTEND_URL:http://localhost:5173}
     webhook-secret: ${GITHUB_WEBHOOK_SECRET:}
+    token: ${GH_TOKEN:}
+  redis:
+    enabled: ${FORGEFLOW_REDIS_ENABLED:false}
+    host: ${REDIS_HOST:localhost}
+    port: ${REDIS_PORT:6379}
+    password: ${REDIS_PASSWORD:}
+    queue-key: ${REDIS_QUEUE_KEY:forgeflow:runs:queue}
+  worker:
+    auto-spawn: ${FORGEFLOW_WORKER_AUTO_SPAWN:true}
+    dir: ${FORGEFLOW_WORKER_DIR:../worker-node}
+    control-plane-url: ${CONTROL_PLANE_URL:http://localhost:${server.port:8080}}
+    default-plan: ${FORGEFLOW_DEFAULT_PLAN:pro}
+    plan-limits:
+      free: ${FORGEFLOW_WORKERS_FREE:1}
+      starter: ${FORGEFLOW_WORKERS_STARTER:1}
+      pro: ${FORGEFLOW_WORKERS_PRO:3}
+      enterprise: ${FORGEFLOW_WORKERS_ENTERPRISE:10}
+  entitlement:
+    full-access-users: ${FORGEFLOW_FULL_ACCESS_USERS:dhruvrajsolanki747@gmail.com}
 
 logging:
   pattern:

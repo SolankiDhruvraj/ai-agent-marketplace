@@ -38,6 +38,13 @@ public class WorkerDispatchController {
         return job.map(ResponseEntity::ok).orElseGet(() -> ResponseEntity.noContent().build());
     }
 
+    /** Ephemeral KEDA Job pod claims a specific run by ID */
+    @PostMapping("/runs/{id}/claim")
+    public ResponseEntity<AgentRunDocument> claimJob(@PathVariable String id, @RequestBody WorkerPollRequest req) {
+        Optional<AgentRunDocument> job = runService.claimRunById(id, req.workerId(), req.skills());
+        return job.map(ResponseEntity::ok).orElseGet(() -> ResponseEntity.noContent().build());
+    }
+
     /** Worker reports progress (e.g. "Cloning repository", "Running tests") */
     @PostMapping("/runs/{id}/progress")
     public AgentRunDocument progress(@PathVariable String id, @RequestBody WorkerProgressRequest req) {

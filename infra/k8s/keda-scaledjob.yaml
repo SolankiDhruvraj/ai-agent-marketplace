@@ -1,0 +1,83 @@
+apiVersion: keda.sh/v1alpha1
+kind: ScaledJob
+metadata:
+  name: forgeflow-agent-worker
+  namespace: forgeflow
+  labels:
+    app.kubernetes.io/name: forgeflow-agent-worker
+    app.kubernetes.io/component: agent-sandbox
+spec:
+  pollingInterval: 5
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 5
+  minReplicaCount: 0
+  maxReplicaCount: 50
+  scalingStrategy:
+    strategy: default
+  triggers:
+    - type: redis
+      metadata:
+        address: forgeflow-redis.forgeflow.svc.cluster.local:6379
+        listName: forgeflow:runs:queue
+        listLength: "1"
+        enableTLS: "false"
+  jobTargetRef:
+    parallelism: 1
+    completions: 1
+    backoffLimit: 1
+    activeDeadlineSeconds: 600
+    ttlSecondsAfterFinished: 60
+    template:
+      metadata:
+        labels:
+          app.kubernetes.io/name: forgeflow-agent-worker
+          app.kubernetes.io/component: agent-sandbox
+      spec:
+        restartPolicy: Never
+        # Uncomment on GKE/K8s clusters with gVisor or Kata Containers for kernel-level sandbox isolation:
+        # runtimeClassName: gvisor
+        securityContext:
+          runAsNonRoot: true
+          runAsUser: 1000
+          fsGroup: 1000
+        containers:
+          - name: agent-worker
+            image: forgeflow-worker:latest
+            command: ["npm", "run", "start:job"]
+            env:
+              - name: WORKER_MODE
+                value: "job"
+              - name: ENABLE_EMBEDDED_PR_REVIEW
+                value: "false"
+              - name: CONTROL_PLANE_URL
+                value: "http://forgeflow-backend.forgeflow.svc.cluster.local:8080"
+              - name: REDIS_URL
+                value: "redis://forgeflow-redis.forgeflow.svc.cluster.local:6379"
+              - name: REDIS_QUEUE_KEY
+                value: "forgeflow:runs:queue"
+              - name: LLM_FAST_MODEL
+                value: "llama-3.1-8b-instant"
+              - name: LLM_REASONING_MODEL
+                value: "llama-3.3-70b-versatile"
+            envFrom:
+              - secretRef:
+                  name: forgeflow-llm-secrets
+                  optional: true
+            securityContext:
+              allowPrivilegeEscalation: false
+              capabilities:
+                drop: ["ALL"]
+            volumeMounts:
+              - name: ephemeral-workspace
+                mountPath: /tmp
+            resources:
+              requests:
+                cpu: "500m"
+                memory: "1Gi"
+              limits:
+                cpu: "2000m"
+                memory: "4Gi"
+        volumes:
+          - name: ephemeral-workspace
+            emptyDir:
+              sizeLimit: 5Gi

@@ -25,7 +25,8 @@ public class MarketplaceController {
                     94.8,
                     "3m 40s",
                     List.of("AST Symbol Search", "SBFL Ochiai Localization", "Adversarial Senior Critic", "Automated Linter Guard", "Test Runner"),
-                    "2.0.0"
+                    "2.0.0",
+                    "free"
             ),
             new MarketplaceAgentDto(
                     "dependency-remediation",
@@ -38,7 +39,8 @@ public class MarketplaceController {
                     98.2,
                     "2m 10s",
                     List.of("CVE Advisory Scanner", "SemVer Compatibility Analyzer", "Manifest Modifier", "Critic Audit", "Regression Tests"),
-                    "2.0.0"
+                    "2.0.0",
+                    "pro"
             ),
             new MarketplaceAgentDto(
                     "test-repair",
@@ -51,7 +53,8 @@ public class MarketplaceController {
                     91.5,
                     "2m 55s",
                     List.of("Multi-Run Flakiness Tool", "Mock Synchronizer", "Assertion Doctor", "Senior Critic Audit"),
-                    "2.0.0"
+                    "2.0.0",
+                    "pro"
             ),
             new MarketplaceAgentDto(
                     "pr-review",
@@ -64,7 +67,8 @@ public class MarketplaceController {
                     97.4,
                     "45s",
                     List.of("Multi-Vector Static Analyzer", "Risk Scoring Engine", "One-Click AI Fix Committer", "Automated Test Suite Generator", "Interactive Gemini PR Chat"),
-                    "2.1.0"
+                    "2.1.0",
+                    "enterprise"
             )
     );
 
@@ -92,6 +96,7 @@ public class MarketplaceController {
             double verifiedSuccessRate,
             String medianResolutionTime,
             List<String> capabilities,
-            String version
+            String version,
+            String requiredPlan
     ) {}
 }

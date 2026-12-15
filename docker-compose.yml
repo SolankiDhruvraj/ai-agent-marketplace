@@ -63,7 +63,19 @@ services:
     depends_on:
       - prometheus
 
+  # ── Redis (Ephemeral Job Queue for KEDA) ───
+  redis:
+    image: redis:7-alpine
+    container_name: forgeflow-redis
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis_data:/data
+
 volumes:
   mongo_data:
   prometheus_data:
   grafana_data:
+  redis_data:

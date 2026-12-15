@@ -49,23 +49,15 @@ npm run dev
 ```
 - Open **`http://localhost:5173`** in your browser.
 
-### Step 4: Launch Distributed Worker Nodes (Any Remote Server!)
-You can run as many worker servers as you want. Each worker polls the central server for jobs matching its specialized skills:
+### Step 4: Build Worker Node (Auto-Spawned Per Task)
+Workers no longer poll continuously in the background. When a task arrives, the Control Plane automatically spawns an ephemeral worker process for that task and exits when done. Just ensure the worker dependencies are installed and built once:
 
 ```bash
 cd worker-node
 npm install
-npm start
+npm run build
 ```
-*To run inside Docker on a remote server:*
-```bash
-cd worker-node
-docker build -t forgeflow-worker .
-docker run -d \
-  -e CONTROL_PLANE_URL="http://<CENTRAL_SERVER_IP>:8080" \
-  -e WORKER_ID="worker-srv-eu-central" \
-  forgeflow-worker
-```
+*For Kubernetes/KEDA deployments (`FORGEFLOW_REDIS_ENABLED=true`, `FORGEFLOW_WORKER_AUTO_SPAWN=false`), KEDA spins up ephemeral worker pods from [infra/k8s/keda-scaledjob.yaml](infra/k8s/keda-scaledjob.yaml) using `npm run start:job`.*
 
 ---
 

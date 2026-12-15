@@ -6,6 +6,7 @@ import {
 } from 'lucide-react'
 import { PrReviewView } from './PrReviewView'
 import { GithubOnboardingView } from './GithubOnboardingView'
+import { LiveRunActivity } from './LiveRunActivity'
 import './styles.css'
 
 type MarketplaceAgent = {
@@ -165,6 +166,7 @@ function App() {
   // Modals & Forms
   const [openDispatchModal, setOpenDispatchModal] = useState(false)
   const [selectedAgentForDispatch, setSelectedAgentForDispatch] = useState('bug-fix')
+  const [expandedLogRuns, setExpandedLogRuns] = useState<Record<string, boolean>>({})
   const [notice, setNotice] = useState('')
   const [form, setForm] = useState({
     repository: '',
@@ -276,6 +278,7 @@ function App() {
     const stateParam = params.get('state')
 
     if (installationIdParam || codeParam) {
+      window.history.replaceState({}, document.title, window.location.pathname)
       const targetOrg = stateParam || currentOrg || 'demo-org'
       fetch('/api/github/callback', {
         method: 'POST',
@@ -291,12 +294,10 @@ function App() {
         .then(inst => {
           setActiveTab('github')
           setNotice(`Connected GitHub App installation #${inst.installationId} (${inst.accountLogin})`)
-          window.history.replaceState({}, document.title, window.location.pathname)
           loadUserData()
         })
         .catch(() => {
           setNotice('GitHub OAuth callback failed. Please try connecting again.')
-          window.history.replaceState({}, document.title, window.location.pathname)
         })
     }
   }, [])
@@ -307,7 +308,30 @@ function App() {
     const timer = setInterval(() => {
       loadUserData()
     }, 3000)
-    return () => clearInterval(timer)
+
+    let es: EventSource | null = null
+    if (isAuthenticated) {
+      es = new EventSource(`/api/stream/runs?orgId=${encodeURIComponent(currentOrg || 'demo-org')}`)
+      es.addEventListener('run-update', (e: MessageEvent) => {
+        try {
+          const updated = JSON.parse(e.data) as Run
+          setRuns(prev => {
+            const idx = prev.findIndex(r => r.id === updated.id)
+            if (idx === -1) return [updated, ...prev]
+            const next = [...prev]
+            next[idx] = updated
+            return next
+          })
+        } catch {
+          // Ignore malformed SSE payload
+        }
+      })
+    }
+
+    return () => {
+      clearInterval(timer)
+      if (es) es.close()
+    }
   }, [isAuthenticated, currentOrg])
 
   // Check if a specific agent is owned/purchased
@@ -340,7 +364,8 @@ function App() {
         setNotice(`You already have ${agent.name} in your workforce.`)
         setActiveTab('workspace')
       } else {
-        throw new Error()
+        const err = await res.json().catch(() => null)
+        setNotice(err?.detail || err?.error || `Failed to hire ${agent.name} (HTTP ${res.status}).`)
       }
     } catch {
       setNotice(`Failed to hire agent. Make sure the backend server is running.`)
@@ -719,17 +744,24 @@ function App() {
                 <span>PR & Diff</span>
               </div>
 
-              {runs.length ? runs.map(run => (
+              {runs.length ? runs.map(run => {
+                const isActive = ['QUEUED', 'RUNNING', 'INVESTIGATING', 'PATCHING', 'VERIFYING'].includes(run.status)
+                const showLiveLog = isActive || Boolean(expandedLogRuns[run.id])
+                return (
                 <div
                   className="run-row"
                   key={run.id}
                   style={{
-                    display: 'grid',
-                    gridTemplateColumns: '2fr 1.1fr 1.3fr 0.8fr 1fr',
-                    padding: '16px 20px',
-                    borderTop: '1px solid var(--line)'
+                    borderTop: '1px solid var(--line)',
+                    padding: '16px 20px'
                   }}
                 >
+                  <div
+                    style={{
+                      display: 'grid',
+                      gridTemplateColumns: '2fr 1.1fr 1.3fr 0.8fr 1fr'
+                    }}
+                  >
                   <div>
                     <b>#{run.issueNumber} · {run.issueTitle}</b>
                     <small>{run.repository}</small>
@@ -763,7 +795,25 @@ function App() {
                         Review PR <ExternalLink size={12}/>
                       </a>
                     ) : (
-                      <span style={{ fontSize: 11, color: '#889590' }}>In Progress</span>
+                      <span style={{ fontSize: 11, color: '#889590' }}>{isActive ? 'In Progress' : 'Finished'}</span>
+                    )}
+                    {!isActive && (
+                      <button
+                        type="button"
+                        onClick={() => setExpandedLogRuns(prev => ({ ...prev, [run.id]: !prev[run.id] }))}
+                        style={{
+                          display: 'block',
+                          marginTop: 6,
+                          background: 'none',
+                          border: 'none',
+                          padding: 0,
+                          color: '#256553',
+                          fontSize: 11,
+                          cursor: 'pointer'
+                        }}
+                      >
+                        {showLiveLog ? 'Hide Live Log' : 'View Step Log'}
+                      </button>
                     )}
                     {run.diffSummary && (
                       <details style={{ marginTop: 6, fontSize: 11 }}>
@@ -772,8 +822,10 @@ function App() {
                       </details>
                     )}
                   </div>
+                  </div>
+                  {showLiveLog && <LiveRunActivity runId={run.id} isActive={isActive} />}
                 </div>
-              )) : (
+              )}) : (
                 <div className="empty">
                   <History size={22}/>
                   <span>No tasks run yet. Click "Dispatch issue to agent" to initiate work.</span>

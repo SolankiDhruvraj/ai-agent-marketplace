@@ -4,6 +4,9 @@ import com.forgeflow.api.model.AgentRunDocument;
 import com.forgeflow.api.model.UserSubscriptionDocument;
 import com.forgeflow.api.repository.UserSubscriptionRepository;
 import com.forgeflow.api.service.AgentRunService;
+import com.forgeflow.api.service.EntitlementService;
+import com.forgeflow.api.service.EntitlementService.PlanUpgradeRequiredException;
+import com.forgeflow.api.service.EntitlementService.SubscriptionRequiredException;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
@@ -26,14 +29,17 @@ public class UserWorkspaceController {
     private final UserSubscriptionRepository subscriptionRepository;
     private final AgentRunService runService;
     private final MarketplaceController marketplaceController;
+    private final EntitlementService entitlementService;
 
     public UserWorkspaceController(
             UserSubscriptionRepository subscriptionRepository,
             AgentRunService runService,
-            MarketplaceController marketplaceController) {
+            MarketplaceController marketplaceController,
+            EntitlementService entitlementService) {
         this.subscriptionRepository = subscriptionRepository;
         this.runService = runService;
         this.marketplaceController = marketplaceController;
+        this.entitlementService = entitlementService;
     }
 
     /** Returns customer profile, active subscriptions, and credit quota */
@@ -46,7 +52,7 @@ public class UserWorkspaceController {
         return new UserProfileDto(
                 orgId,
                 "Acme Payments Inc.",
-                "pro",
+                entitlementService.resolveOrganizationPlan(orgId),
                 subscriptions,
                 runs.size(),
                 totalSpend,
@@ -86,7 +92,9 @@ public class UserWorkspaceController {
             @Valid @RequestBody PurchaseRequest req) {
 
         var agent = marketplaceController.getAgent(req.agentSlug());
-        if (subscriptionRepository.existsByOrganizationIdAndAgentSlug(orgId, agent.slug())) {
+        entitlementService.assertCanPurchase(orgId, agent.slug());
+
+        if (subscriptionRepository.existsByOrganizationIdAndAgentSlugAndStatus(orgId, agent.slug(), "ACTIVE")) {
             throw new AgentAlreadyPurchasedException("You have already hired " + agent.name());
         }
 
@@ -107,12 +115,8 @@ public class UserWorkspaceController {
             @RequestHeader(value = "X-Org-Id", defaultValue = "demo-org") String orgId,
             @Valid @RequestBody DispatchTaskRequest req) {
 
-        // Check entitlement: user must own this agent to run it
-        boolean owns = subscriptionRepository.existsByOrganizationIdAndAgentSlug(orgId, req.agentSlug());
-        if (!owns) {
-            throw new EntitlementRequiredException(
-                    "You must hire '" + req.agentSlug() + "' from the marketplace before you can dispatch work to it.");
-        }
+        // Check both plan entitlement and active subscription for this special-skill worker
+        entitlementService.assertCanUseSkill(orgId, req.agentSlug());
 
         var agent = marketplaceController.getAgent(req.agentSlug());
         return runService.createRun(
@@ -130,10 +134,17 @@ public class UserWorkspaceController {
         return ProblemDetail.forStatusAndDetail(HttpStatus.CONFLICT, ex.getMessage());
     }
 
-    @ExceptionHandler(EntitlementRequiredException.class)
-    ProblemDetail entitlementMissing(EntitlementRequiredException ex) {
+    @ExceptionHandler({EntitlementRequiredException.class, SubscriptionRequiredException.class})
+    ProblemDetail entitlementMissing(RuntimeException ex) {
         var pd = ProblemDetail.forStatusAndDetail(HttpStatus.FORBIDDEN, ex.getMessage());
         pd.setType(URI.create("https://forgeflow.dev/errors/agent-not-purchased"));
+        return pd;
+    }
+
+    @ExceptionHandler(PlanUpgradeRequiredException.class)
+    ProblemDetail planUpgradeRequired(PlanUpgradeRequiredException ex) {
+        var pd = ProblemDetail.forStatusAndDetail(HttpStatus.FORBIDDEN, ex.getMessage());
+        pd.setType(URI.create("https://forgeflow.dev/errors/plan-upgrade-required"));
         return pd;
     }
 

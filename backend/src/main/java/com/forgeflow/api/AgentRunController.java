@@ -4,6 +4,9 @@ import com.forgeflow.api.model.AgentRunDocument;
 import com.forgeflow.api.service.AgentRunService;
 import com.forgeflow.api.service.AgentRunService.RunNotFoundException;
 import com.forgeflow.api.service.AgentRunService.IllegalStateTransitionException;
+import com.forgeflow.api.service.EntitlementService;
+import com.forgeflow.api.service.EntitlementService.PlanUpgradeRequiredException;
+import com.forgeflow.api.service.EntitlementService.SubscriptionRequiredException;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
@@ -22,12 +25,12 @@ import java.util.List;
 public class AgentRunController {
 
     private final AgentRunService agentRunService;
-    private final com.forgeflow.api.repository.UserSubscriptionRepository subscriptionRepository;
+    private final EntitlementService entitlementService;
 
     public AgentRunController(AgentRunService agentRunService,
-                              com.forgeflow.api.repository.UserSubscriptionRepository subscriptionRepository) {
+                              EntitlementService entitlementService) {
         this.agentRunService = agentRunService;
-        this.subscriptionRepository = subscriptionRepository;
+        this.entitlementService = entitlementService;
     }
 
     // ── Application startup initialization ───────────────────────────────────
@@ -64,10 +67,16 @@ public class AgentRunController {
 
     @PostMapping("/runs")
     @ResponseStatus(HttpStatus.CREATED)
-    public AgentRunDocument create(@Valid @RequestBody CreateRunRequest request) {
+    public AgentRunDocument create(
+            @RequestHeader(value = "X-Org-Id", defaultValue = "demo-org") String orgId,
+            @Valid @RequestBody CreateRunRequest request) {
+        String agentSlug = (request.agentSlug() != null && !request.agentSlug().isBlank())
+                ? request.agentSlug()
+                : "bug-fix";
+        entitlementService.assertCanUseSkill(orgId, agentSlug);
         return agentRunService.createRun(
-                "demo-org",           // TODO: replace with authenticated org from JWT
-                "bug-fix",
+                orgId,
+                agentSlug,
                 request.agentName(),
                 request.repository(),
                 request.issueNumber(),
@@ -93,12 +102,27 @@ public class AgentRunController {
         return ProblemDetail.forStatusAndDetail(HttpStatus.CONFLICT, ex.getMessage());
     }
 
+    @ExceptionHandler(SubscriptionRequiredException.class)
+    ProblemDetail subscriptionRequired(SubscriptionRequiredException ex) {
+        var detail = ProblemDetail.forStatusAndDetail(HttpStatus.FORBIDDEN, ex.getMessage());
+        detail.setType(URI.create("https://forgeflow.dev/errors/agent-not-purchased"));
+        return detail;
+    }
+
+    @ExceptionHandler(PlanUpgradeRequiredException.class)
+    ProblemDetail planUpgradeRequired(PlanUpgradeRequiredException ex) {
+        var detail = ProblemDetail.forStatusAndDetail(HttpStatus.FORBIDDEN, ex.getMessage());
+        detail.setType(URI.create("https://forgeflow.dev/errors/plan-upgrade-required"));
+        return detail;
+    }
+
     // ── DTOs ──────────────────────────────────────────────────────────────────
 
     record AgentDto(String slug, String name, String description,
                     String stack, String price, String availability) {}
 
     record CreateRunRequest(
+            String agentSlug,
             @NotBlank String agentName,
             @NotBlank String repository,
             @NotNull  Integer issueNumber,

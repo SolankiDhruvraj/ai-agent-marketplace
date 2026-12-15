@@ -12,6 +12,8 @@ export interface LLMResponse {
   cachedInputTokens: number;
 }
 
+export type ModelTier = 'fast' | 'reasoning';
+
 export class LLMClient {
   private totalInputTokens = 0;
   private totalOutputTokens = 0;
@@ -20,7 +22,8 @@ export class LLMClient {
   constructor(
     private apiBase = config.llm.apiBase,
     private apiKey = config.llm.apiKey,
-    private model = config.llm.model
+    private reasoningModel = config.llm.reasoningModel,
+    private fastModel = config.llm.fastModel
   ) {}
 
   getTotalUsage() {
@@ -36,7 +39,7 @@ export class LLMClient {
     };
   }
 
-  async chat(messages: ChatMessage[], temperature = 0.2): Promise<LLMResponse> {
+  async chat(messages: ChatMessage[], temperature = 0.2, tier: ModelTier = 'reasoning'): Promise<LLMResponse> {
     if (!this.apiKey || this.apiKey.trim() === '') {
       throw new Error('LLM_API_KEY is not configured in .env. Real LLM inference requires a valid API key.');
     }
@@ -45,6 +48,7 @@ export class LLMClient {
       throw new Error(`Token budget exceeded! (${this.totalInputTokens + this.totalOutputTokens} > ${config.limits.maxTotalTokensPerRun})`);
     }
 
+    const selectedModel = tier === 'fast' ? this.fastModel : this.reasoningModel;
     const url = `${this.apiBase.replace(/\/+$/, '')}/chat/completions`;
 
     let response: any = null;
@@ -60,7 +64,7 @@ export class LLMClient {
             'Authorization': `Bearer ${this.apiKey}`
           },
           body: JSON.stringify({
-            model: this.model,
+            model: selectedModel,
             messages,
             temperature,
             max_tokens: config.limits.maxOutputTokensPerStep

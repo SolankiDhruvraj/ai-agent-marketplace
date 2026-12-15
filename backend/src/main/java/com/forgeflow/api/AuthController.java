@@ -1,8 +1,11 @@
 package com.forgeflow.api;
 
 import com.forgeflow.api.model.UserAccountDocument;
+import com.forgeflow.api.model.UserSubscriptionDocument;
 import com.forgeflow.api.repository.UserAccountRepository;
+import com.forgeflow.api.repository.UserSubscriptionRepository;
 import com.forgeflow.api.service.BudgetService;
+import com.forgeflow.api.service.EntitlementService;
 import com.forgeflow.api.service.JwtTokenService;
 import jakarta.validation.constraints.NotBlank;
 import org.springframework.http.HttpStatus;
@@ -17,18 +20,27 @@ import java.util.Map;
 public class AuthController {
 
     private final UserAccountRepository userRepository;
+    private final UserSubscriptionRepository subscriptionRepository;
+    private final MarketplaceController marketplaceController;
     private final PasswordEncoder passwordEncoder;
     private final JwtTokenService jwtTokenService;
     private final BudgetService budgetService;
+    private final EntitlementService entitlementService;
 
     public AuthController(UserAccountRepository userRepository,
+                          UserSubscriptionRepository subscriptionRepository,
+                          MarketplaceController marketplaceController,
                           PasswordEncoder passwordEncoder,
                           JwtTokenService jwtTokenService,
-                          BudgetService budgetService) {
+                          BudgetService budgetService,
+                          EntitlementService entitlementService) {
         this.userRepository = userRepository;
+        this.subscriptionRepository = subscriptionRepository;
+        this.marketplaceController = marketplaceController;
         this.passwordEncoder = passwordEncoder;
         this.jwtTokenService = jwtTokenService;
         this.budgetService = budgetService;
+        this.entitlementService = entitlementService;
     }
 
     /**
@@ -55,17 +67,26 @@ public class AuthController {
 
         // BCrypt salted hash
         String hash = passwordEncoder.encode(request.password);
-        UserAccountDocument user = new UserAccountDocument(username, hash, orgId, "ROLE_USER");
+        boolean fullAccess = entitlementService.isFullAccessUser(username);
+        String plan = fullAccess ? "enterprise" : EntitlementService.normalizePlan(request.plan);
+        String role = fullAccess ? "ROLE_ADMIN" : "ROLE_USER";
+        UserAccountDocument user = new UserAccountDocument(username, hash, orgId, role);
+        user.setPlan(plan);
         userRepository.save(user);
+
+        if (fullAccess) {
+            grantAllMarketplaceSubscriptions(orgId);
+        }
 
         // Seed initial balance in billing ledger for this new workspace
         budgetService.seedInitialCredit(orgId);
 
-        String token = jwtTokenService.generateToken(username, orgId, "ROLE_USER");
+        String token = jwtTokenService.generateToken(username, orgId, role);
         return ResponseEntity.status(HttpStatus.CREATED).body(Map.of(
                 "token", token,
                 "username", username,
                 "orgId", orgId,
+                "plan", plan,
                 "tokenType", "Bearer",
                 "message", "Account successfully created!"
         ));
@@ -97,14 +118,39 @@ public class AuthController {
                     .body(Map.of("error", "Invalid credentials: incorrect password."));
         }
 
+        if (entitlementService.isFullAccessUser(username)) {
+            boolean changed = false;
+            if (!"enterprise".equalsIgnoreCase(user.getPlan())) {
+                user.setPlan("enterprise");
+                changed = true;
+            }
+            if (!"ROLE_ADMIN".equals(user.getRole())) {
+                user.setRole("ROLE_ADMIN");
+                changed = true;
+            }
+            if (changed) {
+                userRepository.save(user);
+            }
+            grantAllMarketplaceSubscriptions(user.getOrganizationId());
+        }
+
         String token = jwtTokenService.generateToken(user.getUsername(), user.getOrganizationId(), user.getRole());
         return ResponseEntity.ok(Map.of(
                 "token", token,
                 "username", user.getUsername(),
                 "orgId", user.getOrganizationId(),
+                "plan", user.getPlan(),
                 "tokenType", "Bearer"
         ));
     }
 
-    public record AuthRequest(@NotBlank String username, String password, String orgId) {}
+    private void grantAllMarketplaceSubscriptions(String orgId) {
+        for (var agent : marketplaceController.getCatalog()) {
+            if (!subscriptionRepository.existsByOrganizationIdAndAgentSlugAndStatus(orgId, agent.slug(), "ACTIVE")) {
+                subscriptionRepository.save(new UserSubscriptionDocument(orgId, agent.slug(), agent.name(), 0.0));
+            }
+        }
+    }
+
+    public record AuthRequest(@NotBlank String username, String password, String orgId, String plan) {}
 }

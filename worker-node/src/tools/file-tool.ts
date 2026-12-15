@@ -20,9 +20,14 @@ export class FileTool {
           scanDir(full);
         } else if (entry.isFile()) {
           try {
+            const rel = path.relative(this.workspaceDir, full);
+            if (keyword === '*' || keyword === '' || rel.includes(keyword)) {
+              results.push(rel);
+              return;
+            }
             const content = fs.readFileSync(full, 'utf8');
             if (content.includes(keyword)) {
-              results.push(path.relative(this.workspaceDir, full));
+              results.push(rel);
             }
           } catch {}
         }
@@ -56,11 +61,46 @@ export class FileTool {
       return { success: false, message: `File not found: ${relPath}` };
     }
     const content = fs.readFileSync(full, 'utf8');
-    if (!content.includes(searchStr)) {
-      return { success: false, message: `Search block not found in ${relPath}. Make sure whitespace matches exactly.` };
+    if (content.includes(searchStr)) {
+      const updated = content.replace(searchStr, replaceStr);
+      fs.writeFileSync(full, updated, 'utf8');
+      return { success: true, message: `Patch applied to ${relPath}. Search block replaced.` };
     }
-    const updated = content.replace(searchStr, replaceStr);
-    fs.writeFileSync(full, updated, 'utf8');
-    return { success: true, message: `Patch applied to ${relPath}. Search block replaced.` };
+
+    // Fallback: strip accidental "12 | " line-number prefixes and match by trimmed lines
+    const cleanSearch = searchStr
+      .replace(/\r\n/g, '\n')
+      .split('\n')
+      .map(l => l.replace(/^\s*\d+\s*\|\s?/, ''));
+    const cleanReplace = replaceStr
+      .replace(/\r\n/g, '\n')
+      .split('\n')
+      .map(l => l.replace(/^\s*\d+\s*\|\s?/, ''))
+      .join('\n');
+
+    const contentLines = content.replace(/\r\n/g, '\n').split('\n');
+    const targetLines = cleanSearch.map(l => l.trim());
+    if (targetLines.length > 0 && targetLines.some(l => l.length > 0)) {
+      for (let i = 0; i <= contentLines.length - targetLines.length; i++) {
+        let matched = true;
+        for (let j = 0; j < targetLines.length; j++) {
+          if (contentLines[i + j].trim() !== targetLines[j]) {
+            matched = false;
+            break;
+          }
+        }
+        if (matched) {
+          const updatedLines = [
+            ...contentLines.slice(0, i),
+            cleanReplace,
+            ...contentLines.slice(i + targetLines.length)
+          ];
+          fs.writeFileSync(full, updatedLines.join('\n'), 'utf8');
+          return { success: true, message: `Patch applied to ${relPath} (whitespace-normalized match).` };
+        }
+      }
+    }
+
+    return { success: false, message: `Search block not found in ${relPath}. Make sure whitespace matches exactly.` };
   }
 }

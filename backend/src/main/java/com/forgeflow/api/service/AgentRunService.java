@@ -3,9 +3,12 @@ package com.forgeflow.api.service;
 import com.forgeflow.api.model.AgentRunDocument;
 import com.forgeflow.api.model.AgentRunDocument.RunStatus;
 import com.forgeflow.api.model.AuditEventDocument;
+import com.forgeflow.api.model.UserAccountDocument;
 import com.forgeflow.api.repository.AgentRunRepository;
 import com.forgeflow.api.repository.AuditEventRepository;
+import com.forgeflow.api.repository.UserAccountRepository;
 import com.forgeflow.api.repository.WorkerNodeRepository;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 import java.util.List;
@@ -27,6 +30,9 @@ public class AgentRunService {
     private final BudgetService budgetService;
     private final PolicyService policyService;
     private final ReactiveStreamService reactiveStreamService;
+    private final RunQueueService runQueueService;
+    private final UserAccountRepository userAccountRepository;
+    private final EntitlementService entitlementService;
 
     private static final double DEFAULT_RUN_MAX_SPEND = 500.0; // ₹500 budget cap per run
 
@@ -36,12 +42,44 @@ public class AgentRunService {
                            BudgetService budgetService,
                            PolicyService policyService,
                            ReactiveStreamService reactiveStreamService) {
+        this(runRepository, auditRepository, workerRepository, budgetService, policyService,
+                reactiveStreamService, new RunQueueService(), null, null);
+    }
+
+    public AgentRunService(AgentRunRepository runRepository,
+                           AuditEventRepository auditRepository,
+                           WorkerNodeRepository workerRepository,
+                           BudgetService budgetService,
+                           PolicyService policyService,
+                           ReactiveStreamService reactiveStreamService,
+                           RunQueueService runQueueService) {
+        this(runRepository, auditRepository, workerRepository, budgetService, policyService,
+                reactiveStreamService, runQueueService, null, null);
+    }
+
+    @Autowired
+    public AgentRunService(AgentRunRepository runRepository,
+                           AuditEventRepository auditRepository,
+                           WorkerNodeRepository workerRepository,
+                           BudgetService budgetService,
+                           PolicyService policyService,
+                           ReactiveStreamService reactiveStreamService,
+                           RunQueueService runQueueService,
+                           UserAccountRepository userAccountRepository,
+                           EntitlementService entitlementService) {
         this.runRepository   = runRepository;
         this.auditRepository = auditRepository;
         this.workerRepository = workerRepository;
         this.budgetService = budgetService;
         this.policyService = policyService;
         this.reactiveStreamService = reactiveStreamService;
+        this.runQueueService = runQueueService;
+        this.userAccountRepository = userAccountRepository;
+        this.entitlementService = entitlementService;
+        if (this.runQueueService != null) {
+            this.runQueueService.setCrashHandler(evt ->
+                    handleWorkerCrash(evt.runId(), evt.workerId(), evt.reason()));
+        }
     }
 
     // ── Queries ───────────────────────────────────────────────────────────────
@@ -87,44 +125,66 @@ public class AgentRunService {
     public synchronized Optional<AgentRunDocument> pollAndClaimRun(String workerId, List<String> workerSkills) {
         var queuedRuns = runRepository.findByStatusOrderByCreatedAtAsc(RunStatus.QUEUED);
         for (var run : queuedRuns) {
-            boolean matches = workerSkills == null || workerSkills.isEmpty()
-                    || workerSkills.contains(run.getAgentSlug())
-                    || workerSkills.contains("*");
-            if (matches) {
-                // Phase 3 State Machine Transition: Check and Reserve Budget
-                double budgetLimit = run.getBudgetLimitInr() != null ? run.getBudgetLimitInr() : DEFAULT_RUN_MAX_SPEND;
-                boolean reserved = budgetService.tryReserveBudget(run.getOrganizationId(), run.getId(), budgetLimit);
-
-                if (!reserved) {
-                    // Budget exceeded: Deny run and transition to BUDGET_DENIED
-                    run.setStatus(RunStatus.BUDGET_DENIED);
-                    run.setCurrentStep("Budget limit exceeded: Insufficient account balance");
-                    runRepository.save(run);
-                    audit(run.getOrganizationId(), "orchestrator", "run.budget_denied", run.getId(),
-                            Map.of("reason", "insufficient_funds", "limit", budgetLimit));
-                    continue; // Check next run
+            if (matchesWorkerSkills(run, workerSkills)) {
+                var claimed = tryReserveAndStartRun(run, workerId);
+                if (claimed.isPresent()) {
+                    return claimed;
                 }
-
-                // Transition to RUNNING
-                run.setStatus(RunStatus.RUNNING);
-                run.setAssignedWorkerId(workerId);
-                run.setCurrentStep("Claimed by worker " + workerId + " (Budget reserved: ₹" + budgetLimit + ")");
-                var saved = runRepository.save(run);
-                reactiveStreamService.publishRunUpdate(saved);
-                reactiveStreamService.publishStepEvent(saved.getId(), "Claimed", workerId, "Budget reserved ₹" + budgetLimit);
-
-                workerRepository.findByWorkerId(workerId).ifPresent(w -> {
-                    w.setStatus(com.forgeflow.api.model.WorkerNodeDocument.WorkerStatus.BUSY);
-                    w.setActiveRunId(saved.getId());
-                    workerRepository.save(w);
-                });
-
-                audit(run.getOrganizationId(), workerId, "run.claimed", saved.getId(),
-                        Map.of("workerId", workerId, "agent", run.getAgentSlug(), "reservedInr", budgetLimit));
-                return Optional.of(saved);
             }
         }
         return Optional.empty();
+    }
+
+    /**
+     * Claims a specific QUEUED run by ID for ephemeral queue-driven KEDA Job pods.
+     */
+    public synchronized Optional<AgentRunDocument> claimRunById(String runId, String workerId, List<String> workerSkills) {
+        var optRun = runRepository.findById(runId);
+        if (optRun.isEmpty()) {
+            return Optional.empty();
+        }
+        var run = optRun.get();
+        if (run.getStatus() != RunStatus.QUEUED || !matchesWorkerSkills(run, workerSkills)) {
+            return Optional.empty();
+        }
+        return tryReserveAndStartRun(run, workerId);
+    }
+
+    private boolean matchesWorkerSkills(AgentRunDocument run, List<String> workerSkills) {
+        return workerSkills == null || workerSkills.isEmpty()
+                || workerSkills.contains(run.getAgentSlug())
+                || workerSkills.contains("*");
+    }
+
+    private Optional<AgentRunDocument> tryReserveAndStartRun(AgentRunDocument run, String workerId) {
+        double budgetLimit = run.getBudgetLimitInr() != null ? run.getBudgetLimitInr() : DEFAULT_RUN_MAX_SPEND;
+        boolean reserved = budgetService.tryReserveBudget(run.getOrganizationId(), run.getId(), budgetLimit);
+
+        if (!reserved) {
+            run.setStatus(RunStatus.BUDGET_DENIED);
+            run.setCurrentStep("Budget limit exceeded: Insufficient account balance");
+            runRepository.save(run);
+            audit(run.getOrganizationId(), "orchestrator", "run.budget_denied", run.getId(),
+                    Map.of("reason", "insufficient_funds", "limit", budgetLimit));
+            return Optional.empty();
+        }
+
+        run.setStatus(RunStatus.RUNNING);
+        run.setAssignedWorkerId(workerId);
+        run.setCurrentStep("Claimed by worker " + workerId + " (Budget reserved: ₹" + budgetLimit + ")");
+        var saved = runRepository.save(run);
+        reactiveStreamService.publishRunUpdate(saved);
+        reactiveStreamService.publishStepEvent(saved.getId(), "Claimed", workerId, "Budget reserved ₹" + budgetLimit);
+
+        workerRepository.findByWorkerId(workerId).ifPresent(w -> {
+            w.setStatus(com.forgeflow.api.model.WorkerNodeDocument.WorkerStatus.BUSY);
+            w.setActiveRunId(saved.getId());
+            workerRepository.save(w);
+        });
+
+        audit(run.getOrganizationId(), workerId, "run.claimed", saved.getId(),
+                Map.of("workerId", workerId, "agent", run.getAgentSlug(), "reservedInr", budgetLimit));
+        return Optional.of(saved);
     }
 
     public AgentRunDocument updateRunProgress(String runId, String workerId, String step, RunStatus status) {
@@ -152,15 +212,21 @@ public class AgentRunService {
         run.setInputTokens(inputTokens);
         run.setOutputTokens(outputTokens);
         run.setExecutionTimeMs(executionTimeMs);
-        run.setCurrentStep(success ? "Pull request created & awaiting human review" : "Execution failed in sandbox");
+        run.setCurrentStep(success
+                ? "Pull request created & awaiting human review"
+                : "Execution failed & partial changes rolled back");
 
-        // Calculate actual cost
-        double tokenCost = ((inputTokens * 0.05) + (outputTokens * 0.15)) / 1000.0;
-        double finalCost = Math.max(10.0, tokenCost);
-        run.setCostInr(finalCost);
-
-        // Commit spend in ledger and release remainder
-        budgetService.commitSpend(run.getOrganizationId(), runId, finalCost);
+        double finalCost;
+        if (!success && inputTokens == 0 && outputTokens == 0) {
+            finalCost = 0.0;
+            run.setCostInr(finalCost);
+            budgetService.releaseReservation(run.getOrganizationId(), runId);
+        } else {
+            double tokenCost = ((inputTokens * 0.05) + (outputTokens * 0.15)) / 1000.0;
+            finalCost = success ? Math.max(10.0, tokenCost) : tokenCost;
+            run.setCostInr(finalCost);
+            budgetService.commitSpend(run.getOrganizationId(), runId, finalCost);
+        }
 
         var saved = runRepository.save(run);
         reactiveStreamService.publishRunUpdate(saved);
@@ -180,16 +246,65 @@ public class AgentRunService {
         return saved;
     }
 
+    /**
+     * Fail-safety handler invoked when an ephemeral worker process crashes or exits non-zero
+     * without reporting completion. Marks non-terminal runs FAILED and releases budget reservation.
+     */
+    public void handleWorkerCrash(String runId, String workerId, String reason) {
+        if (runRepository == null || runId == null || runId.isBlank()) {
+            return;
+        }
+        runRepository.findById(runId).ifPresent(run -> {
+            RunStatus status = run.getStatus();
+            if (status == RunStatus.AWAITING_REVIEW
+                    || status == RunStatus.COMPLETED
+                    || status == RunStatus.FAILED
+                    || status == RunStatus.CANCELLED
+                    || status == RunStatus.BUDGET_DENIED) {
+                return;
+            }
+
+            run.setStatus(RunStatus.FAILED);
+            run.setCurrentStep(reason != null ? reason : "Worker process crashed; budget reservation released");
+            run.setCostInr(0.0);
+            var saved = runRepository.save(run);
+
+            if (budgetService != null) {
+                budgetService.releaseReservation(run.getOrganizationId(), runId);
+            }
+            if (reactiveStreamService != null) {
+                reactiveStreamService.publishRunUpdate(saved);
+                reactiveStreamService.publishStepEvent(runId, "Failed", workerId, saved.getCurrentStep());
+            }
+            if (workerRepository != null && workerId != null) {
+                workerRepository.findByWorkerId(workerId).ifPresent(w -> {
+                    w.setStatus(com.forgeflow.api.model.WorkerNodeDocument.WorkerStatus.OFFLINE);
+                    w.setActiveRunId(null);
+                    workerRepository.save(w);
+                });
+            }
+            if (auditRepository != null) {
+                audit(run.getOrganizationId(), workerId != null ? workerId : "orchestrator",
+                        "run.worker_crashed", runId, Map.of("reason", saved.getCurrentStep()));
+            }
+        });
+    }
+
     // ── Commands ──────────────────────────────────────────────────────────────
 
     public AgentRunDocument createRun(String organizationId, String agentSlug,
                                      String agentName, String repository,
                                      Integer issueNumber, String issueTitle) {
+        if (entitlementService != null) {
+            entitlementService.assertCanUseSkill(organizationId, agentSlug);
+        }
         var run = new AgentRunDocument(organizationId, agentSlug, agentName,
                                       repository, issueNumber, issueTitle);
         run.setBudgetLimitInr(DEFAULT_RUN_MAX_SPEND);
         var saved = runRepository.save(run);
         reactiveStreamService.publishRunUpdate(saved);
+        String plan = resolveOrganizationPlan(organizationId);
+        runQueueService.enqueueRun(saved.getId(), organizationId, plan);
         audit(organizationId, "system", "run.created", saved.getId(),
               Map.of("repository", repository, "issueNumber", issueNumber, "budgetLimitInr", DEFAULT_RUN_MAX_SPEND));
         return saved;
@@ -228,6 +343,15 @@ public class AgentRunService {
     }
 
     // ── Helpers ───────────────────────────────────────────────────────────────
+
+    private String resolveOrganizationPlan(String organizationId) {
+        if (userAccountRepository == null || organizationId == null || organizationId.isBlank()) {
+            return null;
+        }
+        return userAccountRepository.findFirstByOrganizationId(organizationId)
+                .map(UserAccountDocument::getPlan)
+                .orElse(null);
+    }
 
     private void audit(String orgId, String actor, String action,
                        String resourceId, Map<String, Object> meta) {

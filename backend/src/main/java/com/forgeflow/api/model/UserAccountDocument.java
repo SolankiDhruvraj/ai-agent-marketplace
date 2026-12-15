@@ -21,6 +21,7 @@ public class UserAccountDocument {
     private String passwordHash;
     private String organizationId;
     private String role;
+    private String plan = "pro";
     private Instant createdAt;
 
     public UserAccountDocument() {}
@@ -47,6 +48,9 @@ public class UserAccountDocument {
 
     public String getRole() { return role; }
     public void setRole(String role) { this.role = role; }
+
+    public String getPlan() { return plan != null ? plan : "pro"; }
+    public void setPlan(String plan) { this.plan = plan; }
 
     public Instant getCreatedAt() { return createdAt; }
     public void setCreatedAt(Instant createdAt) { this.createdAt = createdAt; }

@@ -55,6 +55,8 @@ export class AgentExecutionLoop {
   private dependencyTool: DependencyTool;
   private memoryEngine = new MemoryEngine();
   private ghService = new GitHubAppService();
+  private checkpointHash: string | null = null;
+  private cleanedUp = false;
 
   constructor(private task: RunTask, private onProgress: (step: string) => Promise<void>) {
     this.workspaceDir = path.join(os.tmpdir(), 'forgeflow-workspaces', task.id);
@@ -75,11 +77,11 @@ export class AgentExecutionLoop {
     // 1. Clone actual GitHub repository if owner/repo format provided
     if (this.task.repository && this.task.repository.includes('/')) {
       const [owner, repo] = this.task.repository.split('/');
-      await this.onProgress(`Cloning repository ${this.task.repository} via GitHub App`);
+      await this.onProgress(`Cloning repository ${this.task.repository} via GitHub`);
       try {
         await this.ghService.cloneRepository(owner, repo, this.workspaceDir);
       } catch (err: any) {
-        console.warn(`Could not clone ${this.task.repository} (${err.message}). Using local workspace.`);
+        throw new Error(`Failed to clone repository ${this.task.repository}: ${err.message}`);
       }
     }
 
@@ -121,9 +123,10 @@ export class AgentExecutionLoop {
       }
     } catch {}
 
-    // 5. Prepare Dedicated Git Branch
+    // 5. Prepare Dedicated Git Branch & Checkpoint
     await this.onProgress('Initializing isolated workspace sandbox');
     const branchName = this.gitTool.prepareBranch(this.task.id);
+    this.checkpointHash = this.gitTool.saveCheckpoint();
 
     // 6. Load Skill Manifest
     const skillPath = path.join(__dirname, '..', 'skills', `${this.task.agentSlug}.json`);
@@ -149,6 +152,8 @@ export class AgentExecutionLoop {
     });
 
     let iterations = 0;
+    let consecutiveTests = 0;
+    let hasAppliedPatch = false;
     let prUrl = '';
     let topSuspectCandidate = 'None';
     let criticScore = 0;
@@ -156,17 +161,26 @@ export class AgentExecutionLoop {
     let linterClean = true;
     let safetyPassed = true;
 
-    // 8. ReAct Reasoning Execution Loop with Real LLM
-    while (iterations < (skillManifest.maxIterations || 6)) {
+    try {
+      const maxIter = skillManifest.maxIterations || config.limits.maxIterations || 10;
+      // 8. ReAct Reasoning Execution Loop with Real LLM
+      while (iterations < maxIter) {
       iterations++;
-      await this.onProgress(`Iteration ${iterations}/${skillManifest.maxIterations}: Reasoning with live LLM`);
+      // Tiered routing: use fast model for initial fault-localization/triage, reasoning model for patching
+      const tier = iterations === 1 ? 'fast' : 'reasoning';
+      await this.onProgress(`Iteration ${iterations}/${maxIter}: Reasoning with live LLM (${tier} tier)`);
 
-      const response = await this.llm.chat(messages);
+      const response = await this.llm.chat(messages, 0.2, tier);
       messages.push({ role: 'assistant', content: response.content });
 
       const parsed = this.parseReActAction(response.content);
       if (!parsed) {
-        break;
+        await this.onProgress(`Model omitted ACTION format; nudging to continue ReAct loop`);
+        messages.push({
+          role: 'user',
+          content: 'Invalid format: you MUST respond with:\nTHOUGHT: <brief reasoning>\nACTION: <search_code | read_lines | apply_patch | run_test | open_pull_request | finish>\nARG: <argument>'
+        });
+        continue;
       }
 
       const { action, rawArg } = parsed;
@@ -187,24 +201,46 @@ export class AgentExecutionLoop {
       } else if (action === 'apply_patch') {
         await this.onProgress(`Tool: Applying localized diff patch`);
         try {
-          const patchObj = JSON.parse(rawArg);
+          const cleanedArg = rawArg
+            .replace(/^```(?:json)?\s*/i, '')
+            .replace(/```\s*$/i, '')
+            .trim();
+          const jsonStart = cleanedArg.indexOf('{');
+          const jsonEnd = cleanedArg.lastIndexOf('}');
+          const jsonSlice = jsonStart !== -1 && jsonEnd > jsonStart
+            ? cleanedArg.slice(jsonStart, jsonEnd + 1)
+            : cleanedArg;
+          const patchObj = JSON.parse(jsonSlice);
           const res = this.fileTool.applyPatch(patchObj.file, patchObj.search, patchObj.replace);
+          if (res.success) {
+            hasAppliedPatch = true;
+            consecutiveTests = 0;
+          }
           toolOutput = res.success ? 'Patch Applied Successfully' : `Patch Error: ${res.message}`;
         } catch {
-          toolOutput = 'Patch Error: Invalid JSON argument';
+          toolOutput = 'Patch Error: Invalid JSON argument. Provide single-line valid JSON: {"file":"path","search":"exact old code","replace":"new code"}';
         }
       } else if (action === 'run_test') {
-        await this.onProgress(`Executing test in workspace`);
-        const res = this.testTool.runTest(rawArg || 'mvn test');
+        await this.onProgress(`Executing test in workspace (${rawArg || 'npm test'})`);
+        consecutiveTests++;
+        const res = this.testTool.runTest(rawArg || 'npm test');
         const suspects = FaultLocalizer.localizeFaults(res.prunedOutput);
         if (suspects.length > 0) {
           topSuspectCandidate = `${suspects[0].filePath}:${suspects[0].lineNumber} (${Math.round(suspects[0].suspicionScore * 100)}% Ochiai score)`;
         }
         toolOutput = `Test Result (Success: ${res.success}):\n${res.prunedOutput}`;
+        if (!hasAppliedPatch && consecutiveTests >= 2) {
+          toolOutput += '\n\n[System Hint] Do NOT re-run tests again without editing code first. Use read_lines to inspect the target file and apply_patch to fix the issue, then call open_pull_request.';
+        }
       } else if (action === 'open_pull_request') {
         // Step A: Automated Linter Check
         await this.onProgress(`Proficiency Linter Gate: Inspecting syntax and import hygiene`);
         const currentDiff = this.gitTool.getDiff();
+        if (!currentDiff || currentDiff.trim().length === 0) {
+          toolOutput = 'Cannot open Pull Request: there are no file changes in the workspace yet. Call apply_patch with a non-empty code change first.';
+          messages.push({ role: 'user', content: `Tool Result:\n${toolOutput}` });
+          continue;
+        }
         const linterReport = LinterTool.checkDiff(currentDiff);
         if (!linterReport.passed) {
           linterClean = false;
@@ -218,6 +254,15 @@ export class AgentExecutionLoop {
 
         if (!criticAudit.approved) {
           toolOutput = `SENIOR CRITIC AUDIT REJECTED PATCH (Score: ${criticAudit.score}/100):\n${criticAudit.critiqueNotes.join('\n')}\nPlease revise the patch to address these critical engineering concerns.`;
+          const summaryLine = toolOutput
+        .split('\n')
+        .map(l => l.trim())
+        .filter(Boolean)
+        .slice(0, 2)
+        .join(' | ')
+        .slice(0, 160);
+      console.log(`   ↳ [Tool: ${action}] ${summaryLine}`);
+      messages.push({ role: 'user', content: `Tool Result:\n${toolOutput}` });
           continue;
         }
 
@@ -227,6 +272,15 @@ export class AgentExecutionLoop {
         if (!gateCheck.passed) {
           safetyPassed = false;
           toolOutput = `AST SAFETY GATE REJECTED PATCH:\n${gateCheck.violations.join('\n')}\nPlease revise patch to comply with safety invariants.`;
+          const summaryLine = toolOutput
+        .split('\n')
+        .map(l => l.trim())
+        .filter(Boolean)
+        .slice(0, 2)
+        .join(' | ')
+        .slice(0, 160);
+      console.log(`   ↳ [Tool: ${action}] ${summaryLine}`);
+      messages.push({ role: 'user', content: `Tool Result:\n${toolOutput}` });
           continue;
         }
 
@@ -260,6 +314,14 @@ export class AgentExecutionLoop {
         toolOutput = `Unknown tool: ${action}`;
       }
 
+      const summaryLine = toolOutput
+        .split('\n')
+        .map(l => l.trim())
+        .filter(Boolean)
+        .slice(0, 2)
+        .join(' | ')
+        .slice(0, 160);
+      console.log(`   ↳ [Tool: ${action}] ${summaryLine}`);
       messages.push({ role: 'user', content: `Tool Result:\n${toolOutput}` });
     }
 
@@ -277,24 +339,76 @@ export class AgentExecutionLoop {
       }
     }
 
-    return {
-      success: true,
-      diffSummary: diff,
-      pullRequestUrl: prUrl,
-      inputTokens: usage.inputTokens,
-      outputTokens: usage.outputTokens,
-      cachedInputTokens: usage.cachedInputTokens,
-      cacheHitRatePercent: usage.cacheHitRatePercent,
-      executionTimeMs: Date.now() - startTime,
-      stepsCount: iterations,
-      memoryMatchesCount: memories.length,
-      ragChunksCount: ragChunksRetrieved,
-      suspectCandidate: topSuspectCandidate,
-      criticScore,
-      criticVerdict,
-      linterClean,
-      safetyPassed
-    };
+      return {
+        success: Boolean(prUrl),
+        diffSummary: prUrl
+          ? diff
+          : (diff && diff.trim().length > 0
+              ? `${diff}\n\n[Notice] Patch was generated but Pull Request creation did not complete.`
+              : 'No code patch or Pull Request was produced within the iteration limit.'),
+        pullRequestUrl: prUrl,
+        inputTokens: usage.inputTokens,
+        outputTokens: usage.outputTokens,
+        cachedInputTokens: usage.cachedInputTokens,
+        cacheHitRatePercent: usage.cacheHitRatePercent,
+        executionTimeMs: Date.now() - startTime,
+        stepsCount: iterations,
+        memoryMatchesCount: memories.length,
+        ragChunksCount: ragChunksRetrieved,
+        suspectCandidate: topSuspectCandidate,
+        criticScore,
+        criticVerdict,
+        linterClean,
+        safetyPassed
+      };
+    } catch (err: any) {
+      const errorMessage = err?.message || String(err);
+      console.error(`⚠️ [Fail-Safety] Error mid-execution: ${errorMessage}. Rolling back partial changes...`);
+      try {
+        await this.onProgress(`Failure detected (${errorMessage}); rolling back partial changes`);
+      } catch {}
+
+      this.rollbackAndCleanup();
+      const usage = this.llm.getTotalUsage();
+
+      return {
+        success: false,
+        diffSummary: `Execution failed and partial changes were rolled back: ${errorMessage}`,
+        pullRequestUrl: '',
+        inputTokens: usage.inputTokens,
+        outputTokens: usage.outputTokens,
+        cachedInputTokens: usage.cachedInputTokens,
+        cacheHitRatePercent: usage.cacheHitRatePercent,
+        executionTimeMs: Date.now() - startTime,
+        stepsCount: iterations,
+        memoryMatchesCount: memories.length,
+        ragChunksCount: ragChunksRetrieved,
+        suspectCandidate: topSuspectCandidate,
+        criticScore,
+        criticVerdict,
+        linterClean,
+        safetyPassed
+      };
+    } finally {
+      this.cleanupWorkspace();
+    }
+  }
+
+  public rollbackAndCleanup(): void {
+    this.gitTool.rollback(this.checkpointHash);
+    this.cleanupWorkspace();
+  }
+
+  private cleanupWorkspace(): void {
+    if (this.cleanedUp) return;
+    this.cleanedUp = true;
+    try {
+      if (fs.existsSync(this.workspaceDir)) {
+        fs.rmSync(this.workspaceDir, { recursive: true, force: true });
+      }
+    } catch {
+      // Best-effort cleanup
+    }
   }
 
   private parseReActAction(text: string): { action: string; rawArg: string } | null {

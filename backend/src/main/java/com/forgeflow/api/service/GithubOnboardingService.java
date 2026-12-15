@@ -10,7 +10,9 @@ import com.forgeflow.api.repository.GithubInstallationRepository;
 import com.forgeflow.api.repository.RepoAgentRuleRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.http.MediaType;
 import org.springframework.stereotype.Service;
 import org.springframework.web.client.RestClient;
@@ -37,7 +39,22 @@ public class GithubOnboardingService {
     private final String clientId;
     private final String clientSecret;
     private final String frontendUrl;
+    private final String patToken;
 
+    public GithubOnboardingService(
+            GithubInstallationRepository installationRepository,
+            RepoAgentRuleRepository ruleRepository,
+            MarketplaceController marketplaceController,
+            ObjectMapper objectMapper,
+            String appSlug,
+            String clientId,
+            String clientSecret,
+            String frontendUrl) {
+        this(installationRepository, ruleRepository, marketplaceController, objectMapper,
+                appSlug, clientId, clientSecret, frontendUrl, "");
+    }
+
+    @Autowired
     public GithubOnboardingService(
             GithubInstallationRepository installationRepository,
             RepoAgentRuleRepository ruleRepository,
@@ -46,7 +63,8 @@ public class GithubOnboardingService {
             @Value("${forgeflow.github.app-slug:}") String appSlug,
             @Value("${forgeflow.github.client-id:}") String clientId,
             @Value("${forgeflow.github.client-secret:}") String clientSecret,
-            @Value("${forgeflow.github.frontend-url:http://localhost:5173}") String frontendUrl) {
+            @Value("${forgeflow.github.frontend-url:http://localhost:5173}") String frontendUrl,
+            @Value("${forgeflow.github.token:}") String patToken) {
         this.installationRepository = installationRepository;
         this.ruleRepository = ruleRepository;
         this.marketplaceController = marketplaceController;
@@ -56,6 +74,9 @@ public class GithubOnboardingService {
         this.clientId = clientId != null ? clientId.trim() : "";
         this.clientSecret = clientSecret != null ? clientSecret.trim() : "";
         this.frontendUrl = frontendUrl != null ? frontendUrl.trim() : "http://localhost:5173";
+        this.patToken = patToken != null ? patToken.trim() : "";
+        log.info("GitHub onboarding initialized (oauthConfigured={}, patConfigured={})",
+                isOAuthConfigured(), !this.patToken.isBlank());
     }
 
     public boolean isOAuthConfigured() {
@@ -65,8 +86,9 @@ public class GithubOnboardingService {
     public Map<String, Object> getConfigSummary() {
         return Map.of(
                 "oauthConfigured", isOAuthConfigured(),
+                "tokenConfigured", !patToken.isBlank(),
                 "appSlug", appSlug,
-                "mode", isOAuthConfigured() ? "github-oauth" : "sandbox-oauth",
+                "mode", isOAuthConfigured() ? "github-oauth" : (!patToken.isBlank() ? "github-pat" : "sandbox-oauth"),
                 "frontendUrl", frontendUrl
         );
     }
@@ -109,6 +131,20 @@ public class GithubOnboardingService {
             }
         }
 
+        if (repos.isEmpty() && !patToken.isBlank()) {
+            JsonNode userNode = fetchGithubUser(patToken);
+            if (userNode != null) {
+                accountLogin = userNode.path("login").asText(orgId);
+                accountType = userNode.path("type").asText("User");
+                avatarUrl = userNode.path("avatar_url").asText(avatarUrl);
+            }
+            List<ConnectedRepo> patRepos = fetchUserRepositories(patToken);
+            if (!patRepos.isEmpty()) {
+                repos = patRepos;
+                mode = "pat";
+            }
+        }
+
         if (repos.isEmpty()) {
             repos = defaultDemoRepos(accountLogin);
         }
@@ -142,7 +178,24 @@ public class GithubOnboardingService {
         }
         doc.setRepositories(repos);
 
-        GithubInstallationDocument saved = installationRepository.save(doc);
+        GithubInstallationDocument saved;
+        try {
+            saved = installationRepository.save(doc);
+        } catch (DuplicateKeyException dupEx) {
+            // Concurrent OAuth callback (e.g. React StrictMode double-invoke): update the existing record idempotently
+            GithubInstallationDocument existingDoc = installationRepository
+                    .findByOrganizationIdAndInstallationId(orgId, resolvedInstallId)
+                    .orElseThrow(() -> dupEx);
+            existingDoc.setAccountLogin(accountLogin);
+            existingDoc.setAccountType(accountType);
+            existingDoc.setAvatarUrl(avatarUrl);
+            existingDoc.setConnectionMode(mode);
+            if (accessToken != null) {
+                existingDoc.setOauthAccessToken(accessToken);
+            }
+            existingDoc.setLastSyncedAt(Instant.now());
+            saved = installationRepository.save(existingDoc);
+        }
 
         // Seed starter Dependabot rule if this org has no rules yet
         if (ruleRepository.findByOrganizationIdOrderByCreatedAtDesc(orgId).isEmpty() && !repos.isEmpty()) {
@@ -194,6 +247,11 @@ public class GithubOnboardingService {
         List<ConnectedRepo> refreshed = List.of();
         if ("oauth".equals(doc.getConnectionMode()) && doc.getOauthAccessToken() != null && !doc.getOauthAccessToken().isBlank()) {
             refreshed = fetchInstallationRepositories(doc.getOauthAccessToken(), installationId);
+        } else if (!patToken.isBlank()) {
+            refreshed = fetchUserRepositories(patToken);
+            if (!refreshed.isEmpty()) {
+                doc.setConnectionMode("pat");
+            }
         }
         if (refreshed.isEmpty()) {
             refreshed = defaultDemoRepos(doc.getAccountLogin());
@@ -332,6 +390,7 @@ public class GithubOnboardingService {
                     .uri("https://api.github.com/user")
                     .header("Authorization", "Bearer " + token)
                     .header("Accept", "application/vnd.github+json")
+                    .header("User-Agent", "Forgeflow-Control-Plane")
                     .retrieve()
                     .body(String.class);
             return objectMapper.readTree(body);
@@ -347,28 +406,49 @@ public class GithubOnboardingService {
                     .uri("https://api.github.com/user/installations/" + installationId + "/repositories?per_page=100")
                     .header("Authorization", "Bearer " + token)
                     .header("Accept", "application/vnd.github+json")
+                    .header("User-Agent", "Forgeflow-Control-Plane")
                     .retrieve()
                     .body(String.class);
             JsonNode root = objectMapper.readTree(body);
-            JsonNode reposNode = root.path("repositories");
-            List<ConnectedRepo> result = new ArrayList<>();
-            if (reposNode.isArray()) {
-                for (JsonNode r : reposNode) {
-                    result.add(new ConnectedRepo(
-                            r.path("id").asLong(),
-                            r.path("full_name").asText(),
-                            r.path("default_branch").asText("main"),
-                            r.path("private").asBoolean(false),
-                            true,
-                            r.path("language").asText("Unknown")
-                    ));
-                }
-            }
-            return result;
+            return parseRepoList(root.path("repositories"));
         } catch (Exception e) {
             log.warn("Failed to fetch installation repos for installationId={}: {}", installationId, e.getMessage());
             return List.of();
         }
+    }
+
+    private List<ConnectedRepo> fetchUserRepositories(String token) {
+        try {
+            String body = restClient.get()
+                    .uri("https://api.github.com/user/repos?per_page=100&sort=updated")
+                    .header("Authorization", "Bearer " + token)
+                    .header("Accept", "application/vnd.github+json")
+                    .header("User-Agent", "Forgeflow-Control-Plane")
+                    .retrieve()
+                    .body(String.class);
+            JsonNode root = objectMapper.readTree(body);
+            return parseRepoList(root);
+        } catch (Exception e) {
+            log.warn("Failed to fetch GitHub user repos via token: {}", e.getMessage());
+            return List.of();
+        }
+    }
+
+    private List<ConnectedRepo> parseRepoList(JsonNode reposNode) {
+        List<ConnectedRepo> result = new ArrayList<>();
+        if (reposNode != null && reposNode.isArray()) {
+            for (JsonNode r : reposNode) {
+                result.add(new ConnectedRepo(
+                        r.path("id").asLong(),
+                        r.path("full_name").asText(),
+                        r.path("default_branch").asText("main"),
+                        r.path("private").asBoolean(false),
+                        true,
+                        r.path("language").asText("Unknown")
+                ));
+            }
+        }
+        return result;
     }
 
     private List<ConnectedRepo> defaultDemoRepos(String owner) {

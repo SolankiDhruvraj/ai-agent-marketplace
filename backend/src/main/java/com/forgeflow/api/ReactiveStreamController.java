@@ -36,8 +36,10 @@ public class ReactiveStreamController {
      */
     @GetMapping(value = "/runs", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     public Flux<ServerSentEvent<AgentRunDocument>> streamRuns(
-            @RequestHeader(value = "X-Org-Id", defaultValue = "demo-org") String orgId) {
-        return reactiveStreamService.getOrgRunStream(orgId);
+            @RequestParam(value = "orgId", required = false) String orgIdParam,
+            @RequestHeader(value = "X-Org-Id", defaultValue = "demo-org") String orgIdHeader) {
+        String resolvedOrg = (orgIdParam != null && !orgIdParam.isBlank()) ? orgIdParam : orgIdHeader;
+        return reactiveStreamService.getOrgRunStream(resolvedOrg);
     }
 
     /**

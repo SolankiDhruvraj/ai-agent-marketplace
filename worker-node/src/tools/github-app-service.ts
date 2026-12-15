@@ -8,6 +8,7 @@ import { config } from '../config.js';
 export class GitHubAppService {
   private appId: string;
   private privateKey: string;
+  private patToken: string;
 
   constructor() {
     this.appId = process.env.GITHUB_APP_ID || '';
@@ -17,10 +18,39 @@ export class GitHubAppService {
     } else {
       this.privateKey = '';
     }
+    this.patToken = (process.env.GH_TOKEN || '').trim();
   }
 
   isConfigured(): boolean {
-    return Boolean(this.appId && this.privateKey);
+    return Boolean((this.appId && this.privateKey) || this.patToken);
+  }
+
+  private async getOctokitAndToken(owner: string, repo: string): Promise<{ octokit: Octokit; token: string }> {
+    if (this.appId && this.privateKey) {
+      try {
+        const appOctokit = new Octokit({
+          authStrategy: createAppAuth,
+          auth: { appId: this.appId, privateKey: this.privateKey },
+        });
+        const { data: installation } = await appOctokit.apps.getRepoInstallation({ owner, repo });
+        const installationOctokit = new Octokit({
+          authStrategy: createAppAuth,
+          auth: { appId: this.appId, privateKey: this.privateKey, installationId: installation.id },
+        });
+        const { data: authData } = await installationOctokit.rest.apps.createInstallationAccessToken({
+          installation_id: installation.id,
+        });
+        return { octokit: installationOctokit, token: authData.token };
+      } catch (err: any) {
+        if (!this.patToken) throw err;
+      }
+    }
+
+    if (this.patToken) {
+      return { octokit: new Octokit({ auth: this.patToken }), token: this.patToken };
+    }
+
+    throw new Error('Neither GitHub App credentials nor GH_TOKEN are configured.');
   }
 
   /**
@@ -28,38 +58,10 @@ export class GitHubAppService {
    */
   async cloneRepository(owner: string, repo: string, destinationDir: string): Promise<string> {
     if (!this.isConfigured()) {
-      throw new Error('GitHub App credentials (GITHUB_APP_ID, GITHUB_APP_PRIVATE_KEY_PATH) are not configured.');
+      throw new Error('GitHub App credentials (GITHUB_APP_ID, GITHUB_APP_PRIVATE_KEY_PATH) or GH_TOKEN are not configured.');
     }
 
-    const appOctokit = new Octokit({
-      authStrategy: createAppAuth,
-      auth: {
-        appId: this.appId,
-        privateKey: this.privateKey,
-      },
-    });
-
-    // Get installation ID for the target repository
-    const { data: installation } = await appOctokit.apps.getRepoInstallation({
-      owner,
-      repo,
-    });
-
-    // Obtain scoped, short-lived token (1 hr)
-    const installationOctokit = new Octokit({
-      authStrategy: createAppAuth,
-      auth: {
-        appId: this.appId,
-        privateKey: this.privateKey,
-        installationId: installation.id,
-      },
-    });
-
-    const { data: authData } = await installationOctokit.rest.apps.createInstallationAccessToken({
-      installation_id: installation.id,
-    });
-
-    const token = authData.token;
+    const { token } = await this.getOctokitAndToken(owner, repo);
 
     // Clone target repository cleanly into destination directory
     const authenticatedCloneUrl = `https://x-access-token:${token}@github.com/${owner}/${repo}.git`;
@@ -79,29 +81,9 @@ export class GitHubAppService {
     body: string,
     baseBranch = 'main'
   ): Promise<string> {
-    const appOctokit = new Octokit({
-      authStrategy: createAppAuth,
-      auth: {
-        appId: this.appId,
-        privateKey: this.privateKey,
-      },
-    });
+    const { octokit } = await this.getOctokitAndToken(owner, repo);
 
-    const { data: installation } = await appOctokit.apps.getRepoInstallation({
-      owner,
-      repo,
-    });
-
-    const installationOctokit = new Octokit({
-      authStrategy: createAppAuth,
-      auth: {
-        appId: this.appId,
-        privateKey: this.privateKey,
-        installationId: installation.id,
-      },
-    });
-
-    const { data: pr } = await installationOctokit.pulls.create({
+    const { data: pr } = await octokit.pulls.create({
       owner,
       repo,
       title,

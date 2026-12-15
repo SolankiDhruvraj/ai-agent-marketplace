@@ -10,4 +10,5 @@ import java.util.Optional;
 public interface UserAccountRepository extends MongoRepository<UserAccountDocument, String> {
     Optional<UserAccountDocument> findByUsername(String username);
     boolean existsByUsername(String username);
+    Optional<UserAccountDocument> findFirstByOrganizationId(String organizationId);
 }

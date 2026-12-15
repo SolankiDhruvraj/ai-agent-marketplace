@@ -83,17 +83,25 @@ export class ASTGraphSlicer {
         const full = path.join(dir, e.name);
         if (e.isDirectory()) {
           scan(full);
-        } else if (e.isFile() && (e.name.endsWith('.java') || e.name.endsWith('.ts') || e.name.endsWith('.js') || e.name.endsWith('.json'))) {
+        } else if (
+          e.isFile() &&
+          /\.(java|ts|tsx|js|jsx|py|go|json|ya?ml|xml|md|html|css|sh|sql)$/i.test(e.name)
+        ) {
           try {
             const content = fs.readFileSync(full, 'utf8');
-            if (e.name.endsWith('.java') || e.name.endsWith('.ts')) {
-              const syms = this.parseSymbols(path.relative(workspaceDir, full), content);
-              for (const s of syms) {
-                const methodSignatures = s.methods.map(m => `    - ${m.signature} (L${m.startLine})`).join('\n');
-                outlines.push(`CLASS ${s.className} (${s.filePath}):\n${methodSignatures || '    (no public methods)'}`);
+            const rel = path.relative(workspaceDir, full);
+            if (e.name.endsWith('.java') || e.name.endsWith('.ts') || e.name.endsWith('.tsx')) {
+              const syms = this.parseSymbols(rel, content);
+              if (syms.length > 0) {
+                for (const s of syms) {
+                  const methodSignatures = s.methods.map(m => `    - ${m.signature} (L${m.startLine})`).join('\n');
+                  outlines.push(`CLASS ${s.className} (${s.filePath}):\n${methodSignatures || '    (no public methods)'}`);
+                }
+              } else {
+                outlines.push(`FILE ${rel} (${content.split('\n').length} lines)`);
               }
             } else {
-              outlines.push(`FILE ${path.relative(workspaceDir, full)} (${content.split('\n').length} lines)`);
+              outlines.push(`FILE ${rel} (${content.split('\n').length} lines)`);
             }
           } catch {}
         }

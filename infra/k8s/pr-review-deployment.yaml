@@ -1,0 +1,69 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: forgeflow-pr-review
+  namespace: forgeflow
+  labels:
+    app.kubernetes.io/name: forgeflow-pr-review
+    app.kubernetes.io/component: pr-review
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: forgeflow-pr-review
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: forgeflow-pr-review
+        app.kubernetes.io/component: pr-review
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+      containers:
+        - name: pr-review
+          image: forgeflow-pr-review:latest
+          ports:
+            - containerPort: 4005
+              name: http
+          env:
+            - name: PR_REVIEW_PORT
+              value: "4005"
+            - name: CONTROL_PLANE_URL
+              value: "http://forgeflow-backend:8080"
+          envFrom:
+            - secretRef:
+                name: forgeflow-llm-secrets
+                optional: true
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 4005
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 4005
+            initialDelaySeconds: 15
+            periodSeconds: 20
+          resources:
+            requests:
+              cpu: "100m"
+              memory: "128Mi"
+            limits:
+              cpu: "500m"
+              memory: "512Mi"
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: forgeflow-pr-review
+  namespace: forgeflow
+spec:
+  selector:
+    app.kubernetes.io/name: forgeflow-pr-review
+  ports:
+    - name: http
+      port: 4005
+      targetPort: 4005

@@ -12,4 +12,5 @@ public interface UserSubscriptionRepository extends MongoRepository<UserSubscrip
     List<UserSubscriptionDocument> findByOrganizationIdAndStatus(String organizationId, String status);
     Optional<UserSubscriptionDocument> findByOrganizationIdAndAgentSlug(String organizationId, String agentSlug);
     boolean existsByOrganizationIdAndAgentSlug(String organizationId, String agentSlug);
+    boolean existsByOrganizationIdAndAgentSlugAndStatus(String organizationId, String agentSlug, String status);
 }

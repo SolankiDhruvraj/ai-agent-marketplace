@@ -4,9 +4,12 @@
   "description": "Distributed, token-optimized AI employee worker node for Forgeflow",
   "main": "dist/worker.js",
   "scripts": {
-    "build": "tsc",
+    "build": "tsc && mkdir -p dist/skills && cp -r src/skills/* dist/skills/",
     "start": "node dist/worker.js",
-    "dev": "tsx src/worker.ts"
+    "start:job": "WORKER_MODE=job node dist/worker.js",
+    "start:pr-review": "node dist/pr-review/entrypoint.js",
+    "dev": "tsx src/worker.ts",
+    "dev:pr-review": "tsx src/pr-review/entrypoint.ts"
   },
   "dependencies": {
     "@babel/parser": "^8.0.7",

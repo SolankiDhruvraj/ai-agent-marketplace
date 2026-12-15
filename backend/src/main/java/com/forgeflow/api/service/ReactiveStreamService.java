@@ -9,6 +9,9 @@ import reactor.core.publisher.Flux;
 import reactor.core.publisher.Sinks;
 
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -32,6 +35,10 @@ public class ReactiveStreamService {
 
     // Run-specific log/progress sinks for live terminal streaming
     private final Map<String, Sinks.Many<RunStreamEvent>> runStepSinks =
+            new ConcurrentHashMap<>();
+
+    // Bounded per-run step history so late-joining UI clients see prior steps too
+    private final Map<String, List<RunStreamEvent>> runStepHistory =
             new ConcurrentHashMap<>();
 
     /**
@@ -59,6 +66,14 @@ public class ReactiveStreamService {
                 details,
                 System.currentTimeMillis()
         );
+        List<RunStreamEvent> history = runStepHistory.computeIfAbsent(runId,
+                id -> Collections.synchronizedList(new ArrayList<>()));
+        synchronized (history) {
+            if (history.size() >= 200) {
+                history.remove(0);
+            }
+            history.add(event);
+        }
         runStepSinks.computeIfAbsent(runId,
                 id -> Sinks.many().multicast().onBackpressureBuffer())
                 .tryEmitNext(event);
@@ -94,6 +109,22 @@ public class ReactiveStreamService {
         Sinks.Many<RunStreamEvent> sink = runStepSinks.computeIfAbsent(runId,
                 id -> Sinks.many().multicast().onBackpressureBuffer());
 
+        List<RunStreamEvent> snapshot;
+        List<RunStreamEvent> history = runStepHistory.get(runId);
+        if (history != null) {
+            synchronized (history) {
+                snapshot = new ArrayList<>(history);
+            }
+        } else {
+            snapshot = List.of();
+        }
+
+        Flux<ServerSentEvent<RunStreamEvent>> replay = Flux.fromIterable(snapshot)
+                .map(ev -> ServerSentEvent.<RunStreamEvent>builder()
+                        .event("step")
+                        .data(ev)
+                        .build());
+
         Flux<ServerSentEvent<RunStreamEvent>> events = sink.asFlux()
                 .map(ev -> ServerSentEvent.<RunStreamEvent>builder()
                         .event("step")
@@ -106,7 +137,7 @@ public class ReactiveStreamService {
                         .comment("keep-alive")
                         .build());
 
-        return Flux.merge(events, heartbeats);
+        return replay.concatWith(Flux.merge(events, heartbeats));
     }
 
     public record RunStreamEvent(
