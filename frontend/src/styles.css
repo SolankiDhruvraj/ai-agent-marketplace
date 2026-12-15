@@ -318,33 +318,71 @@ nav {
   border-color: var(--ink-muted);
 }
 
-.auth-badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
+.profile-menu {
+  position: relative;
+}
+
+.profile-trigger {
+  width: 36px;
+  height: 36px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--line-strong);
+  background: var(--surface);
+  color: var(--ink);
+  display: grid;
+  place-items: center;
+}
+
+.profile-trigger:hover,
+.profile-trigger.open {
+  background: var(--surface-raised);
+  border-color: var(--ink-muted);
+}
+
+.profile-dropdown {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  min-width: 220px;
+  max-width: calc(100vw - 32px);
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-md);
+  padding: 4px;
+  z-index: 60;
+  animation: selectFadeIn 160ms var(--ease);
+}
+
+.profile-email {
+  padding: 8px 12px 10px;
+  border-bottom: 1px solid var(--line);
+  margin-bottom: 4px;
   font-size: 13px;
   font-weight: 500;
-  color: var(--accent);
-  background: var(--accent-soft);
-  height: 36px;
-  padding: 0 12px;
-  border-radius: var(--radius-md);
-  max-width: 100%;
+  color: var(--ink);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.auth-logout-btn {
+.profile-signout {
+  width: 100%;
+  height: 36px;
+  padding: 0 12px;
+  border-radius: var(--radius-sm);
   background: transparent;
   color: var(--ink-secondary);
-  padding: 4px;
-  display: inline-flex;
+  font-size: 13px;
+  font-weight: 500;
+  display: flex;
   align-items: center;
-  border-radius: var(--radius-sm);
+  gap: 8px;
+  text-align: left;
 }
 
-.auth-logout-btn:hover {
+.profile-signout:hover {
+  background: var(--negative-bg);
   color: var(--negative);
 }
 

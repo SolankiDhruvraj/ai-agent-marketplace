@@ -1,8 +1,8 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import {
   Activity, ArrowRight, CheckCircle2, ExternalLink, FlaskConical,
   GitFork, History, LayoutGrid, LogIn, LogOut, Plus, Server, ShieldCheck,
-  Terminal, UserCheck, Wrench, X, Zap, Cpu, Award, FileSearch
+  Terminal, User, Wrench, X, Zap, Cpu, Award, FileSearch
 } from 'lucide-react'
 import { PrReviewView } from './PrReviewView'
 import { GithubOnboardingView } from './GithubOnboardingView'
@@ -177,6 +177,8 @@ function App() {
   const [openDispatchModal, setOpenDispatchModal] = useState(false)
   const [selectedAgentForDispatch, setSelectedAgentForDispatch] = useState('bug-fix')
   const [expandedLogRuns, setExpandedLogRuns] = useState<Record<string, boolean>>({})
+  const [profileMenuOpen, setProfileMenuOpen] = useState(false)
+  const profileMenuRef = useRef<HTMLDivElement | null>(null)
   const [notice, setNotice] = useState('')
   const [form, setForm] = useState({
     repository: '',
@@ -227,6 +229,7 @@ function App() {
   }
 
   const handleLogout = () => {
+    setProfileMenuOpen(false)
     setIsAuthenticated(false)
     setCurrentUser('')
     setCurrentOrg('')
@@ -343,6 +346,24 @@ function App() {
       if (es) es.close()
     }
   }, [isAuthenticated, currentOrg])
+
+  useEffect(() => {
+    if (!profileMenuOpen) return
+    const handleClickOutside = (e: MouseEvent) => {
+      if (profileMenuRef.current && !profileMenuRef.current.contains(e.target as Node)) {
+        setProfileMenuOpen(false)
+      }
+    }
+    const handleEscape = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setProfileMenuOpen(false)
+    }
+    document.addEventListener('mousedown', handleClickOutside)
+    document.addEventListener('keydown', handleEscape)
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside)
+      document.removeEventListener('keydown', handleEscape)
+    }
+  }, [profileMenuOpen])
 
   // Check if a specific agent is owned/purchased
   const isAgentOwned = (slug: string) => {
@@ -483,17 +504,32 @@ function App() {
           {/* Auth status & controls */}
           <div className="nav-actions">
             {isAuthenticated ? (
-              <div className="auth-badge">
-                <UserCheck size={16} strokeWidth={1.5} />
-                <span>{currentUser || 'User'}</span>
+              <div className="profile-menu" ref={profileMenuRef}>
                 <button
-                  className="auth-logout-btn"
-                  onClick={handleLogout}
-                  title="Sign out"
-                  aria-label="Sign out"
+                  type="button"
+                  className={`profile-trigger ${profileMenuOpen ? 'open' : ''}`}
+                  onClick={() => setProfileMenuOpen(prev => !prev)}
+                  aria-label="Account menu"
+                  aria-expanded={profileMenuOpen}
+                  aria-haspopup="menu"
                 >
-                  <LogOut size={16} strokeWidth={1.5} />
+                  <User size={16} strokeWidth={1.5} />
                 </button>
+                {profileMenuOpen && (
+                  <div className="profile-dropdown" role="menu">
+                    <div className="profile-email" title={currentUser || 'User'}>
+                      {currentUser || 'User'}
+                    </div>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="profile-signout"
+                      onClick={handleLogout}
+                    >
+                      <LogOut size={14} strokeWidth={1.5} /> Sign out
+                    </button>
+                  </div>
+                )}
               </div>
             ) : (
               <button
