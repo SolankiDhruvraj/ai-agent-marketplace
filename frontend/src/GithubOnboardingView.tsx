@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react'
 import {
   CheckCircle2, GitBranch, GitFork, Lock, Plus, RefreshCw,
-  ShieldAlert, Sparkles, Trash2, Unlock, Zap
+  ShieldAlert, Trash2, Unlock, Zap
 } from 'lucide-react'
+import { Select } from './Select'
 
 type ConnectedRepo = {
   repoId: number
@@ -44,6 +45,9 @@ type Props = {
   onNotify: (msg: string) => void
   onSelectRepoForDispatch?: (repoFullName: string) => void
 }
+
+const shortRepoName = (fullName: string) =>
+  fullName.includes('/') ? fullName.split('/').slice(1).join('/') : fullName
 
 const AGENT_OPTIONS = [
   { slug: 'dependency-remediation', label: 'Dependency Remediation Specialist (Staff L6)' },
@@ -257,27 +261,27 @@ export function GithubOnboardingView({ orgId, onNotify, onSelectRepoForDispatch 
   const selectedRepos = installations.flatMap(i => i.repositories.filter(r => r.selected))
 
   return (
-    <section className="section" style={{ paddingTop: 42 }}>
-      <div className="section-top" style={{ marginBottom: 24 }}>
+    <section className="section section-compact-top">
+      <div className="section-top">
         <div>
-          <span className="eyebrow"><GitFork size={13} /> 1-CLICK GITHUB APP ONBOARDING</span>
-          <h2>GitHub Repositories &amp; Automation Rules</h2>
-          <p style={{ color: 'var(--muted)', margin: '8px 0 0', maxWidth: 680 }}>
+          <span className="eyebrow"><GitFork size={14} strokeWidth={1.5} /> GitHub App onboarding</span>
+          <h2>GitHub repositories &amp; automation rules</h2>
+          <p style={{ color: 'var(--ink-secondary)', margin: '8px 0 0', maxWidth: 680 }}>
             Connect your GitHub organization in one click—no manual PEM keys or installation IDs required.
             Select repositories and configure per-repo triggers such as auto-running{' '}
             <code>dependency-remediation</code> on Dependabot alerts.
           </p>
         </div>
 
-        <div style={{ display: 'flex', gap: 10, alignItems: 'center' }}>
+        <div style={{ display: 'flex', gap: 12, alignItems: 'center' }}>
           {config && (
             <span className="tag ready">
-              {config.oauthConfigured ? `GitHub OAuth (${config.appSlug})` : 'Sandbox OAuth Mode'}
+              {config.oauthConfigured ? `GitHub OAuth (${config.appSlug})` : 'Sandbox OAuth'}
             </span>
           )}
-          <button className="primary" onClick={handleOneClickConnect} disabled={connecting}>
-            <GitFork size={16} />
-            {connecting ? 'Redirecting…' : installations.length > 0 ? 'Add Another Installation' : 'Connect GitHub App'}
+          <button className="primary compact" onClick={handleOneClickConnect} disabled={connecting}>
+            <GitFork size={16} strokeWidth={1.5} />
+            {connecting ? 'Redirecting...' : installations.length > 0 ? 'Add Another Installation' : 'Connect GitHub App'}
           </button>
         </div>
       </div>
@@ -304,108 +308,94 @@ export function GithubOnboardingView({ orgId, onNotify, onSelectRepoForDispatch 
             return (
               <div
                 key={inst.installationId}
-                style={{
-                  background: 'white',
-                  border: '1px solid var(--line)',
-                  borderRadius: 10,
-                  padding: 22,
-                }}
+                className="panel-card"
               >
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12, marginBottom: 16 }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
                     <div className="agent-icon">
-                      <GitFork size={20} />
+                      <GitFork size={18} strokeWidth={1.5} />
                     </div>
                     <div>
                       <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                        <strong style={{ fontSize: 16 }}>{inst.accountLogin}</strong>
+                        <strong style={{ fontSize: 16, fontWeight: 500 }}>{inst.accountLogin}</strong>
                         <span className="owned-badge">
-                          <CheckCircle2 size={12} /> Installation #{inst.installationId}
+                          <CheckCircle2 size={14} strokeWidth={1.5} /> Installation #{inst.installationId}
                         </span>
                         <span className="tag">{inst.connectionMode.toUpperCase()}</span>
                       </div>
-                      <div style={{ fontSize: 12, color: 'var(--muted)', marginTop: 2 }}>
-                        {activeCount} of {inst.repositories.length} repositories enabled for Forgeflow agents
+                      <div className="tabular" style={{ fontSize: 12, color: 'var(--ink-muted)', marginTop: 4 }}>
+                        {activeCount} of {inst.repositories.length} repositories enabled
                       </div>
                     </div>
                   </div>
 
                   <div style={{ display: 'flex', gap: 8 }}>
                     <button className="ghost" onClick={() => handleSyncRepos(inst.installationId)}>
-                      <RefreshCw size={14} /> Sync Repos
+                      <RefreshCw size={14} strokeWidth={1.5} /> Sync Repos
                     </button>
                     <button
                       className="primary compact"
                       onClick={() => handleSaveSelectedRepos(inst)}
                       disabled={savingReposFor === inst.installationId}
                     >
-                      {savingReposFor === inst.installationId ? 'Saving…' : 'Save Repo Selection'}
+                      {savingReposFor === inst.installationId ? 'Saving...' : 'Save Repo Selection'}
                     </button>
                     <button
                       className="ghost"
-                      style={{ color: '#b4432c', borderColor: '#e4c2ba' }}
+                      style={{ color: 'var(--negative)', borderColor: 'var(--negative-border)' }}
                       onClick={() => handleDisconnect(inst.installationId)}
                       title="Disconnect installation"
                     >
-                      <Trash2 size={14} />
+                      <Trash2 size={14} strokeWidth={1.5} />
                     </button>
                   </div>
                 </div>
 
                 {/* Repo Selector Grid */}
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(260px, 1fr))', gap: 10 }}>
-                  {inst.repositories.map(repo => (
-                    <label
-                      key={repo.fullName}
-                      style={{
-                        margin: 0,
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'space-between',
-                        gap: 10,
-                        padding: '10px 12px',
-                        borderRadius: 8,
-                        border: repo.selected ? '1px solid #4e8c79' : '1px solid var(--line)',
-                        background: repo.selected ? '#f3faf6' : '#fafaf8',
-                        cursor: 'pointer',
-                      }}
-                    >
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
-                        <input
-                          type="checkbox"
-                          checked={repo.selected}
-                          onChange={() => handleToggleRepo(inst.installationId, repo.fullName)}
-                          style={{ width: 16, height: 16, margin: 0 }}
-                        />
-                        <div style={{ minWidth: 0 }}>
-                          <div style={{ fontSize: 13, fontWeight: 600, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                            {repo.fullName}
-                          </div>
-                          <div style={{ fontSize: 11, color: 'var(--muted)', display: 'flex', alignItems: 'center', gap: 6, marginTop: 2 }}>
-                            {repo.private ? <Lock size={10} /> : <Unlock size={10} />}
-                            <span>{repo.language || 'Code'}</span>
-                            <span>·</span>
-                            <GitBranch size={10} />
-                            <span>{repo.defaultBranch}</span>
+                <div className="repo-grid">
+                  {inst.repositories.map(repo => {
+                    const repoName = shortRepoName(repo.fullName)
+                    return (
+                      <label
+                        key={repo.fullName}
+                        className={`repo-card ${repo.selected ? 'selected' : ''}`}
+                      >
+                        <div className="repo-card-main">
+                          <input
+                            type="checkbox"
+                            className="repo-card-checkbox"
+                            checked={repo.selected}
+                            onChange={() => handleToggleRepo(inst.installationId, repo.fullName)}
+                          />
+                          <div className="repo-card-info">
+                            <div className="repo-card-name" title={repoName}>
+                              {repoName}
+                            </div>
+                            <div className="repo-card-meta">
+                              {repo.private ? <Lock size={12} strokeWidth={1.5} /> : <Unlock size={12} strokeWidth={1.5} />}
+                              <span>{repo.language || 'Code'}</span>
+                              <span>·</span>
+                              <GitBranch size={12} strokeWidth={1.5} />
+                              <span>{repo.defaultBranch}</span>
+                            </div>
                           </div>
                         </div>
-                      </div>
 
-                      {repo.selected && onSelectRepoForDispatch && (
-                        <button
-                          type="button"
-                          className="skill-tag"
-                          style={{ border: '1px solid #bfd8ce', color: '#1b5847' }}
-                          onClick={e => {
-                            e.preventDefault()
-                            onSelectRepoForDispatch(repo.fullName)
-                          }}
-                        >
-                          Use
-                        </button>
-                      )}
-                    </label>
-                  ))}
+                        {repo.selected && onSelectRepoForDispatch && (
+                          <button
+                            type="button"
+                            className="repo-use-btn"
+                            onClick={e => {
+                              e.preventDefault()
+                              onSelectRepoForDispatch(repo.fullName)
+                            }}
+                          >
+                            Use
+                          </button>
+                        )}
+                      </label>
+                    )
+                  })}
                 </div>
               </div>
             )
@@ -414,20 +404,13 @@ export function GithubOnboardingView({ orgId, onNotify, onSelectRepoForDispatch 
       )}
 
       {/* Per-Repo Agent Assignment Rules */}
-      <div
-        style={{
-          background: 'white',
-          border: '1px solid var(--line)',
-          borderRadius: 10,
-          padding: 24,
-        }}
-      >
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: 12, marginBottom: 18 }}>
+      <div className="panel-card">
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: 12, marginBottom: 20 }}>
           <div>
-            <span className="kicker"><ShieldAlert size={13} /> PER-REPO AGENT ASSIGNMENT RULES</span>
-            <h3 style={{ margin: '6px 0 4px', fontSize: 22 }}>Automated Event-to-Agent Routing</h3>
-            <p style={{ margin: 0, fontSize: 13, color: 'var(--muted)' }}>
-              Define which specialist agent automatically runs when GitHub delivers Dependabot alerts, issue labels, or PR events.
+            <span className="kicker"><ShieldAlert size={14} strokeWidth={1.5} /> Per-repo agent assignment rules</span>
+            <h3 style={{ margin: '4px 0 4px', fontSize: 20, fontWeight: 500 }}>Automated event-to-agent routing</h3>
+            <p style={{ margin: 0, fontSize: 13, color: 'var(--ink-secondary)' }}>
+              Define which specialist agent automatically runs when GitHub delivers Dependabot alerts, issue labels, or PR events
             </p>
           </div>
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
@@ -436,14 +419,14 @@ export function GithubOnboardingView({ orgId, onNotify, onSelectRepoForDispatch 
               className="ghost"
               onClick={() => handleCreatePresetRule('dependabot_alert', 'critical,high', 'dependency-remediation')}
             >
-              <Sparkles size={14} /> + Dependabot Auto-Fix Preset
+              <Plus size={14} strokeWidth={1.5} /> Dependabot Auto-Fix Preset
             </button>
             <button
               type="button"
               className="ghost"
               onClick={() => handleCreatePresetRule('pull_request.opened', '*', 'pr-review')}
             >
-              <Sparkles size={14} /> + Auto PR Review Preset
+              <Plus size={14} strokeWidth={1.5} /> Auto PR Review Preset
             </button>
           </div>
         </div>
@@ -456,8 +439,8 @@ export function GithubOnboardingView({ orgId, onNotify, onSelectRepoForDispatch 
             gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))',
             gap: 12,
             padding: 16,
-            background: '#f7f8f5',
-            borderRadius: 8,
+            background: 'var(--surface-subtle)',
+            borderRadius: 'var(--radius-md)',
             border: '1px solid var(--line)',
             marginBottom: 20,
             alignItems: 'end',
@@ -465,33 +448,35 @@ export function GithubOnboardingView({ orgId, onNotify, onSelectRepoForDispatch 
         >
           <label style={{ margin: 0 }}>
             Repository
-            <select value={ruleRepo} onChange={e => setRuleRepo(e.target.value)}>
-              <option value="*">* (All Connected Repos)</option>
-              {selectedRepos.map(r => (
-                <option key={r.fullName} value={r.fullName}>
-                  {r.fullName}
-                </option>
-              ))}
-            </select>
+            <Select
+              value={ruleRepo}
+              onChange={setRuleRepo}
+              options={[
+                { value: '*', label: 'All connected repos (*)' },
+                ...selectedRepos.map(r => ({
+                  value: r.fullName,
+                  label: shortRepoName(r.fullName),
+                  hint: r.defaultBranch
+                }))
+              ]}
+            />
           </label>
 
           <label style={{ margin: 0 }}>
             GitHub Event
-            <select
+            <Select
               value={ruleEvent}
-              onChange={e => {
-                const val = e.target.value
+              onChange={val => {
                 setRuleEvent(val)
                 const found = EVENT_OPTIONS.find(o => o.value === val)
                 if (found) setRuleMatch(found.placeholder)
               }}
-            >
-              {EVENT_OPTIONS.map(o => (
-                <option key={o.value} value={o.value}>
-                  {o.label}
-                </option>
-              ))}
-            </select>
+              options={EVENT_OPTIONS.map(o => ({
+                value: o.value,
+                label: o.label,
+                hint: o.value
+              }))}
+            />
           </label>
 
           <label style={{ margin: 0 }}>
@@ -506,23 +491,25 @@ export function GithubOnboardingView({ orgId, onNotify, onSelectRepoForDispatch 
 
           <label style={{ margin: 0 }}>
             Assigned Specialist Agent
-            <select value={ruleAgent} onChange={e => setRuleAgent(e.target.value)}>
-              {AGENT_OPTIONS.map(a => (
-                <option key={a.slug} value={a.slug}>
-                  {a.label}
-                </option>
-              ))}
-            </select>
+            <Select
+              value={ruleAgent}
+              onChange={setRuleAgent}
+              options={AGENT_OPTIONS.map(a => ({
+                value: a.slug,
+                label: a.label,
+                hint: a.slug
+              }))}
+            />
           </label>
 
-          <button className="primary compact" type="submit" disabled={creatingRule} style={{ height: 41 }}>
-            <Plus size={15} /> {creatingRule ? 'Adding…' : 'Add Rule'}
+          <button className="primary compact" type="submit" disabled={creatingRule} style={{ height: 40 }}>
+            <Plus size={16} strokeWidth={1.5} /> {creatingRule ? 'Adding...' : 'Add Rule'}
           </button>
         </form>
 
         {/* Active Rules Table */}
         <div className="run-table">
-          <div className="table-head" style={{ gridTemplateColumns: '1.4fr 1.1fr 0.9fr 1.4fr 0.7fr' }}>
+          <div className="table-head rule-grid">
             <span>Repository</span>
             <span>Trigger Event</span>
             <span>Match</span>
@@ -532,12 +519,12 @@ export function GithubOnboardingView({ orgId, onNotify, onSelectRepoForDispatch 
           {rules.length > 0 ? (
             rules.map(rule => (
               <div
-                className="run-row"
+                className="run-row rule-grid"
                 key={rule.id}
-                style={{ gridTemplateColumns: '1.4fr 1.1fr 0.9fr 1.4fr 0.7fr', opacity: rule.enabled ? 1 : 0.55 }}
+                style={{ opacity: rule.enabled ? 1 : 0.55 }}
               >
                 <div>
-                  <b>{rule.repository === '*' ? 'All Connected Repos (*)' : rule.repository}</b>
+                  <b>{rule.repository === '*' ? 'All connected repos (*)' : shortRepoName(rule.repository)}</b>
                 </div>
                 <div>
                   <span className="skill-tag">{rule.eventType}</span>

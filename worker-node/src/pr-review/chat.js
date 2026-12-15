@@ -88,7 +88,7 @@ router.post('/', async (req, res) => {
             setTimeout(() => reject(new Error('CHAT_TIMEOUT')), 60000)
         );
 
-        const chatApiKey = process.env.CHAT_AI_API_KEY || process.env.OPENAI_API_KEY;
+        const chatApiKey = process.env.CHAT_AI_API_KEY || process.env.GEMINI_API_KEY || process.env.OPENAI_API_KEY || process.env.LLM_API_KEY;
         const answer = await Promise.race([
             callGeminiRaw(prompt, 55000, chatApiKey), // 55s inner timeout
             timeoutPromise

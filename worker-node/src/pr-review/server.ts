@@ -1,4 +1,4 @@
-import 'dotenv/config';
+import './env-init.js';
 import express from 'express';
 import cors from 'cors';
 import bodyParser from 'body-parser';

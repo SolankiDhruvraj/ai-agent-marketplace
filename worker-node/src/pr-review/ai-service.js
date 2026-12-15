@@ -2,7 +2,7 @@ import 'dotenv/config';
 
 // Supports Google Gemini (AIzaSy... keys) via the Generative Language REST API.
 // To change the model set GEMINI_MODEL in .env, e.g. gemini-2.0-flash
-const GEMINI_MODEL = process.env.GEMINI_MODEL || 'gemini-2.0-flash-lite';
+const GEMINI_MODEL = process.env.GEMINI_MODEL || 'gemini-flash-lite-latest';
 
 async function callGemini(prompt, retries = 1, timeoutMs = 30000, providedApiKey = null) {
   const apiKey = providedApiKey || process.env.OPENAI_API_KEY;
@@ -80,7 +80,37 @@ async function callGemini(prompt, retries = 1, timeoutMs = 30000, providedApiKey
 }
 
 export async function callGeminiRaw(prompt, timeoutMs = 30000, apiKey = null) {
-  return callGemini(prompt, 1, timeoutMs, apiKey);
+  try {
+    const res = await callGemini(prompt, 1, timeoutMs, apiKey);
+    if (res) return res;
+  } catch (err) {
+    if (!process.env.LLM_API_KEY || !process.env.LLM_API_BASE) {
+      throw err;
+    }
+    console.warn('[AI] Gemini failed, falling back to LLM_API_BASE:', err.message);
+  }
+
+  if (process.env.LLM_API_KEY && process.env.LLM_API_BASE) {
+    const url = `${process.env.LLM_API_BASE.replace(/\/+$/, '')}/chat/completions`;
+    const model = process.env.LLM_MODEL || 'gemini-flash-lite-latest';
+    const resp = await fetch(url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${process.env.LLM_API_KEY}`
+      },
+      body: JSON.stringify({
+        model,
+        messages: [{ role: 'user', content: prompt }],
+        temperature: 0.2
+      })
+    });
+    if (resp.ok) {
+      const data = await resp.json();
+      return data?.choices?.[0]?.message?.content?.trim() || null;
+    }
+  }
+  return null;
 }
 
 export async function enrichIssuesWithAI({ owner, repo, number, files, issues }) {

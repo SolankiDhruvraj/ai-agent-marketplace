@@ -1,1 +1,1 @@
-{"root":["./src/app.tsx","./src/githubonboardingview.tsx","./src/liverunactivity.tsx","./src/prreviewview.tsx","./src/main.tsx","./src/vite-env.d.ts"],"version":"6.0.3"}
+{"root":["./src/app.tsx","./src/githubonboardingview.tsx","./src/liverunactivity.tsx","./src/logo.tsx","./src/prreviewview.tsx","./src/select.tsx","./src/main.tsx","./src/vite-env.d.ts"],"version":"6.0.3"}

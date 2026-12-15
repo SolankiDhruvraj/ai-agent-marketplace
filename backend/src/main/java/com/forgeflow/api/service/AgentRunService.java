@@ -92,16 +92,30 @@ public class AgentRunService {
         return runRepository.findById(runId);
     }
 
+    private static boolean isEphemeralWorker(String workerId) {
+        return workerId != null
+                && workerId.startsWith("worker-")
+                && !workerId.contains("daemon");
+    }
+
     public List<com.forgeflow.api.model.WorkerNodeDocument> listWorkers() {
         // Return active workers (whose heartbeat was within the last 45 seconds)
+        // and prune stale ephemeral job worker records.
         var threshold = java.time.Instant.now().minusSeconds(45);
         var workers = workerRepository.findAll();
+        var active = new java.util.ArrayList<com.forgeflow.api.model.WorkerNodeDocument>(workers.size());
         for (var w : workers) {
-            if (w.getLastHeartbeat() == null || w.getLastHeartbeat().isBefore(threshold)) {
+            boolean stale = w.getLastHeartbeat() == null || w.getLastHeartbeat().isBefore(threshold);
+            if (stale && isEphemeralWorker(w.getWorkerId())) {
+                workerRepository.delete(w);
+                continue;
+            }
+            if (stale) {
                 w.setStatus(com.forgeflow.api.model.WorkerNodeDocument.WorkerStatus.OFFLINE);
             }
+            active.add(w);
         }
-        return workers;
+        return active;
     }
 
     // ── Distributed Worker Orchestration with Phase 3 State Machine ───────────
@@ -234,10 +248,14 @@ public class AgentRunService {
                 "Finished in " + executionTimeMs + "ms, tokens: " + inputTokens + " in/" + outputTokens + " out");
 
         workerRepository.findByWorkerId(workerId).ifPresent(w -> {
-            w.setStatus(com.forgeflow.api.model.WorkerNodeDocument.WorkerStatus.IDLE);
-            w.setActiveRunId(null);
-            w.setCompletedRunsCount(w.getCompletedRunsCount() + 1);
-            workerRepository.save(w);
+            if (isEphemeralWorker(workerId)) {
+                workerRepository.delete(w);
+            } else {
+                w.setStatus(com.forgeflow.api.model.WorkerNodeDocument.WorkerStatus.IDLE);
+                w.setActiveRunId(null);
+                w.setCompletedRunsCount(w.getCompletedRunsCount() + 1);
+                workerRepository.save(w);
+            }
         });
 
         audit(run.getOrganizationId(), workerId, success ? "run.completed" : "run.failed", runId,
@@ -278,9 +296,13 @@ public class AgentRunService {
             }
             if (workerRepository != null && workerId != null) {
                 workerRepository.findByWorkerId(workerId).ifPresent(w -> {
-                    w.setStatus(com.forgeflow.api.model.WorkerNodeDocument.WorkerStatus.OFFLINE);
-                    w.setActiveRunId(null);
-                    workerRepository.save(w);
+                    if (isEphemeralWorker(workerId)) {
+                        workerRepository.delete(w);
+                    } else {
+                        w.setStatus(com.forgeflow.api.model.WorkerNodeDocument.WorkerStatus.OFFLINE);
+                        w.setActiveRunId(null);
+                        workerRepository.save(w);
+                    }
                 });
             }
             if (auditRepository != null) {

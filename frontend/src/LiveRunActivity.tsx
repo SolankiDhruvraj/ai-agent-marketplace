@@ -54,10 +54,10 @@ export function LiveRunActivity({ runId, isActive }: Props) {
     <div
       style={{
         marginTop: 10,
-        background: '#0f1614',
-        color: '#d8ebe4',
+        background: '#141415',
+        color: '#e4e4e7',
         borderRadius: 8,
-        border: '1px solid #243630',
+        border: '1px solid rgba(255, 255, 255, 0.09)',
         fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
         fontSize: 11.5,
         overflow: 'hidden'
@@ -69,9 +69,9 @@ export function LiveRunActivity({ runId, isActive }: Props) {
           alignItems: 'center',
           justifyContent: 'space-between',
           padding: '6px 10px',
-          background: '#16211e',
-          borderBottom: '1px solid #243630',
-          color: '#9db8af'
+          background: '#1d1d20',
+          borderBottom: '1px solid rgba(255, 255, 255, 0.09)',
+          color: '#a1a1aa'
         }}
       >
         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>

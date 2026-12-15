@@ -1,3 +1,4 @@
+import './env-init.js';
 import { startPrReviewServer } from './server.js';
 
 const port = parseInt(process.env.PR_REVIEW_PORT || process.env.PORT || '4005', 10);

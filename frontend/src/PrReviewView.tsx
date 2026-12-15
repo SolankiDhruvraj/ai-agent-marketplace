@@ -1,23 +1,23 @@
 import React, { useState, useEffect } from 'react'
 import {
   ShieldAlert, CheckCircle, RefreshCw, MessageSquare, Play,
-  Send, ExternalLink, Code2, X, GitCompare, Zap, Lock
+  Send, ExternalLink, Code2, X, GitCompare, Zap, Lock, FileText, Download, FlaskConical, Search
 } from 'lucide-react'
 
 const DIFF_CATEGORIES = new Set(['CODE_ALIGNMENT', 'SECURITY_DIFF', 'OPTIMIZATION'])
 
 function categoryIcon(category: string) {
-  if (category === 'SECURITY_DIFF') return <Lock size={13} style={{ color: '#dc2626', marginRight: 4, verticalAlign: 'middle' }} />
-  if (category === 'CODE_ALIGNMENT') return <GitCompare size={13} style={{ color: '#d97706', marginRight: 4, verticalAlign: 'middle' }} />
-  if (category === 'OPTIMIZATION') return <Zap size={13} style={{ color: '#2563eb', marginRight: 4, verticalAlign: 'middle' }} />
-  return <ShieldAlert size={13} style={{ color: '#7a8883', marginRight: 4, verticalAlign: 'middle' }} />
+  if (category === 'SECURITY_DIFF') return <Lock size={14} strokeWidth={1.5} style={{ color: 'var(--negative)' }} />
+  if (category === 'CODE_ALIGNMENT') return <GitCompare size={14} strokeWidth={1.5} style={{ color: 'var(--warning)' }} />
+  if (category === 'OPTIMIZATION') return <Zap size={14} strokeWidth={1.5} style={{ color: 'var(--accent-ink)' }} />
+  return <ShieldAlert size={14} strokeWidth={1.5} style={{ color: 'var(--ink-muted)' }} />
 }
 
 function categoryLabel(category: string) {
-  if (category === 'SECURITY_DIFF') return { label: '🔒 Security Change', bg: '#fef2f2', border: '#fecaca', text: '#991b1b' }
-  if (category === 'CODE_ALIGNMENT') return { label: '📐 Code Alignment', bg: '#fffbeb', border: '#fde68a', text: '#92400e' }
-  if (category === 'OPTIMIZATION') return { label: '⚡ Optimization', bg: '#eff6ff', border: '#bfdbfe', text: '#1d4ed8' }
-  return { label: category, bg: '#f4f7f5', border: '#c9d8d1', text: '#1a2420' }
+  if (category === 'SECURITY_DIFF') return { label: 'Security change', bg: 'var(--negative-bg)', border: 'var(--negative-border)', text: 'var(--negative)' }
+  if (category === 'CODE_ALIGNMENT') return { label: 'Code alignment', bg: 'var(--warning-bg)', border: 'var(--warning-border)', text: 'var(--warning)' }
+  if (category === 'OPTIMIZATION') return { label: 'Optimization', bg: 'var(--accent-soft)', border: 'var(--line-strong)', text: 'var(--accent)' }
+  return { label: category, bg: 'var(--surface-subtle)', border: 'var(--line)', text: 'var(--ink)' }
 }
 
 interface Issue {
@@ -76,56 +76,34 @@ interface IssueCardProps {
 }
 
 function IssueCard({ issue, fixingId, onApplyFix, isDiff = false }: IssueCardProps) {
-  const severityBorderColor = issue.severity === 'HIGH' ? '#dc2626' : issue.severity === 'MEDIUM' ? '#d97706' : '#0284c7'
-  const { bg: catBg } = isDiff ? categoryLabel(issue.category) : { bg: '#ffffff' }
+  const severityClass = issue.severity === 'HIGH' ? 'severity-high' : issue.severity === 'MEDIUM' ? 'severity-medium' : ''
+  const severityBadgeClass = issue.severity === 'HIGH' ? 'high' : issue.severity === 'MEDIUM' ? 'medium' : ''
 
   return (
-    <div style={{
-      border: '1px solid #e1e9e5',
-      borderLeft: `4px solid ${severityBorderColor}`,
-      borderRadius: 10,
-      padding: 16,
-      background: isDiff ? catBg : '#ffffff'
-    }}>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 8 }}>
+    <div className={`pr-issue-card ${severityClass}`}>
+      <div className="pr-issue-head">
         <div style={{ flex: 1, minWidth: 0 }}>
-          <span style={{ fontSize: 10, fontWeight: 800, textTransform: 'uppercase', color: '#7a8883' }}>
+          <span className="pr-issue-meta">
             {isDiff && categoryIcon(issue.category)}
             {issue.category} · {issue.type} {issue.file && `(${issue.file}${issue.line ? `:${issue.line}` : ''})`}
           </span>
-          <h4 style={{ margin: '4px 0 0 0', fontSize: 14, color: '#1a2420' }}>
-            {issue.message}
-          </h4>
+          <h4 className="pr-issue-message">{issue.message}</h4>
         </div>
-        <span style={{
-          flexShrink: 0,
-          fontSize: 10,
-          fontWeight: 800,
-          padding: '2px 8px',
-          borderRadius: 4,
-          marginLeft: 10,
-          background: issue.severity === 'HIGH' ? '#fee2e2' : issue.severity === 'MEDIUM' ? '#fef3c7' : '#e0f2fe',
-          color: issue.severity === 'HIGH' ? '#991b1b' : issue.severity === 'MEDIUM' ? '#92400e' : '#0369a1'
-        }}>
+        <span className={`pr-severity-badge ${severityBadgeClass}`}>
           {issue.severity}
         </span>
       </div>
 
       {issue.codeSnippet && (
         isDiff ? (
-          <div style={{ marginTop: 10, borderRadius: 8, overflow: 'hidden', border: '1px solid #d1d5db' }}>
-            <div style={{ background: '#374151', padding: '4px 10px', fontSize: 10, color: '#9ca3af', fontWeight: 700 }}>
-              DIFF CONTEXT
-            </div>
-            <pre style={{
-              margin: 0, padding: 10, fontSize: 11, fontFamily: 'monospace',
-              background: '#1e1e1e', overflowX: 'auto', whiteSpace: 'pre-wrap'
-            }}>
+          <div className="pr-diff-block">
+            <div className="pr-diff-bar">Diff context</div>
+            <pre className="pr-diff-pre">
               {issue.codeSnippet.split('\n').map((line, i) => (
                 <div key={i} style={{
                   color: line.startsWith('// REMOVED') || line.startsWith('-') ? '#fca5a5'
                     : line.startsWith('// ADDED') || line.startsWith('+') ? '#86efac'
-                      : '#e5e7eb',
+                      : 'var(--terminal-text)',
                   background: line.startsWith('// REMOVED') || line.startsWith('-') ? 'rgba(239,68,68,0.1)'
                     : line.startsWith('// ADDED') || line.startsWith('+') ? 'rgba(34,197,94,0.1)'
                       : 'transparent'
@@ -136,40 +114,38 @@ function IssueCard({ issue, fixingId, onApplyFix, isDiff = false }: IssueCardPro
             </pre>
           </div>
         ) : (
-          <div style={{ marginTop: 10, background: '#1c2421', borderRadius: 8, padding: 10, overflowX: 'auto' }}>
-            <div style={{ fontSize: 10, color: '#889891', marginBottom: 4, fontWeight: 700 }}>VULNERABLE CONTEXT</div>
-            <pre style={{ margin: 0, color: '#f8faf9', fontSize: 11, fontFamily: 'monospace' }}><code>{issue.codeSnippet}</code></pre>
+          <div className="pr-diff-block">
+            <div className="pr-diff-bar">Context</div>
+            <pre className="pr-diff-pre"><code>{issue.codeSnippet}</code></pre>
           </div>
         )
       )}
 
       {(issue.aiFixCode || issue.fixCode) && (
-        <div style={{ marginTop: 10, background: '#f4fbf7', border: '1px solid #c9e8d7', borderRadius: 8, padding: 12 }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
-            <span style={{ fontSize: 11, fontWeight: 700, color: '#166534' }}>
-              {isDiff ? 'Suggested Fix' : 'AI Remediation Patch'}
-            </span>
+        <div className="pr-fix-box">
+          <div className="pr-fix-head">
+            <span>{isDiff ? 'Suggested fix' : 'Remediation patch'}</span>
             <button
               className="primary compact"
-              style={{ fontSize: 11, padding: '4px 10px' }}
+              style={{ height: 32, padding: '0 12px', fontSize: 12 }}
               onClick={() => onApplyFix(issue)}
               disabled={fixingId === issue.id}
             >
-              <Code2 size={12} /> {fixingId === issue.id ? 'Committing...' : 'Apply AI Fix (Commit)'}
+              <Code2 size={14} strokeWidth={1.5} /> {fixingId === issue.id ? 'Committing...' : 'Apply fix'}
             </button>
           </div>
-          <pre style={{ margin: 0, color: '#14532d', fontSize: 11, fontFamily: 'monospace', overflowX: 'auto' }}>
+          <pre className="mono" style={{ margin: 0, color: 'var(--ink)', fontSize: 12, overflowX: 'auto' }}>
             <code>{issue.aiFixCode || issue.fixCode}</code>
           </pre>
         </div>
       )}
 
       {issue.aiSuggestedTests && (
-        <div style={{ marginTop: 10, background: '#f0f9ff', border: '1px solid #bae6fd', borderRadius: 8, padding: 12 }}>
-          <div style={{ fontSize: 11, fontWeight: 700, color: '#0369a1', marginBottom: 6 }}>
-            🧪 Automated Unit Test Suite
+        <div className="pr-test-box">
+          <div className="pr-test-head">
+            <FlaskConical size={14} strokeWidth={1.5} /> Suggested unit test suite
           </div>
-          <pre style={{ margin: 0, color: '#0c4a6e', fontSize: 11, fontFamily: 'monospace', overflowX: 'auto' }}>
+          <pre className="mono" style={{ margin: 0, color: 'var(--ink-secondary)', fontSize: 12, overflowX: 'auto' }}>
             <code>{issue.aiSuggestedTests}</code>
           </pre>
         </div>
@@ -194,15 +170,59 @@ export function PrReviewView() {
   const [fixingId, setFixingId] = useState<string | null>(null)
   const [fixSuccess, setFixSuccess] = useState<string | null>(null)
 
-  // Chat Drawer state
+  // Chat Drawer & Report state
   const [chatOpen, setChatOpen] = useState(false)
+  const [reportOpen, setReportOpen] = useState(false)
   const [chatInput, setChatInput] = useState('')
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([
-    { role: 'assistant', text: 'Hello! I am your PR Analysis Agent. Ask me anything about the pull request diff, security concerns, or suggested fixes.' }
+    { role: 'assistant', text: 'Ask about this pull request diff, security findings, or suggested fixes.' }
   ])
   const [sendingChat, setSendingChat] = useState(false)
 
   const selectedReview = reviews.find(r => r.id === selectedReviewId) || reviews[0] || null
+
+  const buildMarkdownReport = (review: PRReview) => {
+    const high = review.summary?.severityDistribution?.HIGH || 0
+    const med = review.summary?.severityDistribution?.MEDIUM || 0
+    const low = review.summary?.severityDistribution?.LOW || 0
+    const lines: string[] = [
+      `# PR Audit Report: ${review.owner}/${review.repo} #${review.number}`,
+      ``,
+      `- **Status:** ${review.status}`,
+      `- **Risk Score:** ${review.summary?.riskScore ?? 0}`,
+      `- **Total Violations:** ${review.issues?.length ?? 0} (HIGH: ${high}, MEDIUM: ${med}, LOW: ${low})`,
+      `- **Files Changed:** ${review.files?.length ?? 0}`,
+      review.githubReviewUrl ? `- **GitHub Review URL:** ${review.githubReviewUrl}` : '',
+      ``,
+      `## Files Changed`,
+      ...(review.files && review.files.length > 0
+        ? review.files.map(f => `- \`${f.filename}\` (${f.status}, +${f.additions} / -${f.deletions})`)
+        : ['- None recorded']),
+      ``,
+      `## Findings`,
+      ...(review.issues && review.issues.length > 0
+        ? review.issues.flatMap((issue, idx) => [
+            `### ${idx + 1}. [${issue.severity}] ${issue.category} · ${issue.type}`,
+            issue.file ? `- **Location:** \`${issue.file}${issue.line ? `:${issue.line}` : ''}\`` : '',
+            `- **Message:** ${issue.message}`,
+            issue.aiFixSuggestion ? `- **AI Fix Suggestion:** ${issue.aiFixSuggestion}` : '',
+            ``
+          ].filter(Boolean))
+        : ['Zero violations detected.'])
+    ]
+    return lines.filter(l => l !== undefined).join('\n')
+  }
+
+  const downloadReport = (review: PRReview) => {
+    const md = buildMarkdownReport(review)
+    const blob = new Blob([md], { type: 'text/markdown;charset=utf-8' })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = `pr-audit-${review.owner}-${review.repo}-pr${review.number}.md`
+    a.click()
+    URL.revokeObjectURL(url)
+  }
 
   const fetchReviews = async () => {
     setLoading(true)
@@ -254,7 +274,7 @@ export function PrReviewView() {
 
       const data = await res.json()
       if (res.ok && data.review) {
-        setStatusMessage({ text: `Analysis triggered for PR #${pullNumber}! Auditing static AST & security rules...` })
+        setStatusMessage({ text: `Analysis started for PR #${pullNumber}. Auditing static AST and security rules` })
         setReviews(prev => [data.review, ...prev.filter(r => r.id !== data.review.id)])
         setSelectedReviewId(data.review.id)
       } else {
@@ -288,7 +308,7 @@ export function PrReviewView() {
 
       const data = await res.json()
       if (res.ok) {
-        setFixSuccess(`Successfully committed AI fix to ${issue.file || 'PR branch'}!`)
+        setFixSuccess(`Committed fix to ${issue.file || 'PR branch'}`)
       } else {
         alert(data.error || 'Failed to apply fix')
       }
@@ -324,106 +344,82 @@ export function PrReviewView() {
       if (res.ok && data.answer) {
         setChatMessages(prev => [...prev, { role: 'assistant', text: data.answer }])
       } else {
-        setChatMessages(prev => [...prev, { role: 'assistant', text: `⚠️ Error: ${data.error || 'Unable to generate response'}` }])
+        setChatMessages(prev => [...prev, { role: 'assistant', text: `Error: ${data.error || 'Unable to generate response'}` }])
       }
     } catch (err: any) {
-      setChatMessages(prev => [...prev, { role: 'assistant', text: `⚠️ Network error: ${err.message}` }])
+      setChatMessages(prev => [...prev, { role: 'assistant', text: `Network error: ${err.message}` }])
     } finally {
       setSendingChat(false)
     }
   }
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 24, marginTop: 10 }}>
+    <section className="section section-compact-top pr-page">
       {/* ── Trigger Audit Header Panel ── */}
-      <section className="section" style={{
-        background: '#ffffff',
-        border: '1px solid var(--line)',
-        borderRadius: 16,
-        padding: '24px 28px',
-        boxShadow: '0 4px 20px rgba(0,0,0,0.03)'
-      }}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 18, flexWrap: 'wrap', gap: 12 }}>
+      <div className="panel-card">
+        <div className="pr-header-top">
           <div>
-            <span className="kicker" style={{ color: '#256553' }}>INTELLIGENT PR AUDIT & AI FIXES</span>
-            <h2 style={{ margin: '4px 0 0 0', fontSize: 22 }}>PR Insights & Automated Code Review</h2>
-            <p style={{ margin: '6px 0 0 0', fontSize: 13, color: '#5f6f67' }}>
-              Multi-vector static AST analysis + live Gemini-powered vulnerability remediation & one-click branch commit.
+            <span className="kicker">PR audit & remediation</span>
+            <h2>PR insights & automated code review</h2>
+            <p className="pr-header-sub">
+              Multi-vector static AST analysis with vulnerability remediation and branch commits
             </p>
           </div>
           <button className="secondary compact" onClick={fetchReviews} disabled={loading}>
-            <RefreshCw size={14} className={loading ? 'animate-spin' : ''}/> Sync Audits
+            <RefreshCw size={14} strokeWidth={1.5} className={loading ? 'animate-spin' : ''}/> Sync Audits
           </button>
         </div>
 
-        <form onSubmit={handleTriggerAudit} style={{ display: 'flex', gap: 12, alignItems: 'flex-end', flexWrap: 'wrap' }}>
-          <div>
-            <label style={{ fontSize: 11, fontWeight: 700, color: '#7a8883', display: 'block', marginBottom: 4 }}>REPO OWNER</label>
+        <form className="pr-trigger-form" onSubmit={handleTriggerAudit}>
+          <label className="field">
+            Repo owner
             <input
-              style={{ width: 140, padding: '8px 12px', borderRadius: 8, border: '1px solid #c9d8d1', fontSize: 13 }}
               value={owner}
               onChange={e => setOwner(e.target.value)}
-              placeholder="e.g. SolankiDhruvraj"
+              placeholder="SolankiDhruvraj"
               required
             />
-          </div>
-          <div>
-            <label style={{ fontSize: 11, fontWeight: 700, color: '#7a8883', display: 'block', marginBottom: 4 }}>REPOSITORY</label>
+          </label>
+          <label className="field">
+            Repository
             <input
-              style={{ width: 170, padding: '8px 12px', borderRadius: 8, border: '1px solid #c9d8d1', fontSize: 13 }}
               value={repo}
               onChange={e => setRepo(e.target.value)}
-              placeholder="e.g. sample-repo"
+              placeholder="sample-repo"
               required
             />
-          </div>
-          <div>
-            <label style={{ fontSize: 11, fontWeight: 700, color: '#7a8883', display: 'block', marginBottom: 4 }}>PR NUMBER</label>
+          </label>
+          <label className="field">
+            PR number
             <input
               type="number"
-              style={{ width: 90, padding: '8px 12px', borderRadius: 8, border: '1px solid #c9d8d1', fontSize: 13 }}
+              min="1"
               value={pullNumber}
               onChange={e => setPullNumber(e.target.value)}
-              placeholder="e.g. 8"
+              placeholder="8"
               required
             />
-          </div>
-          <button className="primary" type="submit" disabled={triggering} style={{ padding: '9px 18px' }}>
-            <Play size={14}/> {triggering ? 'Auditing PR...' : 'Run PR Analysis'}
+          </label>
+          <button className="primary compact" type="submit" disabled={triggering}>
+            <Play size={14} strokeWidth={1.5}/> {triggering ? 'Auditing PR...' : 'Run PR Analysis'}
           </button>
         </form>
 
         {statusMessage && (
-          <div style={{
-            marginTop: 14,
-            padding: '10px 14px',
-            borderRadius: 8,
-            fontSize: 13,
-            background: statusMessage.isError ? '#fef2f2' : '#f0fdf4',
-            color: statusMessage.isError ? '#991b1b' : '#166534',
-            border: `1px solid ${statusMessage.isError ? '#fecaca' : '#bbf7d0'}`
-          }}>
+          <div className={statusMessage.isError ? 'banner-error' : 'banner-success'} style={{ marginTop: 16 }}>
             {statusMessage.text}
           </div>
         )}
-      </section>
+      </div>
 
       {/* ── Main Layout: Audits list on left, Details on right ── */}
-      <div style={{ display: 'grid', gridTemplateColumns: '320px 1fr', gap: 24, alignItems: 'start' }}>
+      <div className="pr-layout-grid">
         {/* Left Column: Recent Audits */}
-        <div style={{
-          background: '#ffffff',
-          border: '1px solid var(--line)',
-          borderRadius: 14,
-          padding: 18,
-          display: 'flex',
-          flexDirection: 'column',
-          gap: 12
-        }}>
-          <h3 style={{ margin: 0, fontSize: 15, fontWeight: 700, color: '#1a2420' }}>Recent PR Audits</h3>
+        <div className="panel-card-compact pr-sidebar">
+          <h3 className="pr-sidebar-title">Recent PR audits</h3>
           {reviews.length === 0 ? (
-            <div style={{ color: '#7a8883', fontSize: 13, textAlign: 'center', padding: '24px 0' }}>
-              No PR reviews found. Enter a PR above and click "Run PR Analysis".
+            <div className="pr-empty-detail" style={{ padding: '24px 0' }}>
+              No PR reviews found. Enter a PR above and click "Run PR Analysis"
             </div>
           ) : (
             reviews.map(r => {
@@ -437,35 +433,27 @@ export function PrReviewView() {
                 <div
                   key={r.id}
                   onClick={() => setSelectedReviewId(r.id)}
-                  style={{
-                    padding: '12px 14px',
-                    borderRadius: 10,
-                    border: isSelected ? '2px solid #256553' : '1px solid #e1e9e5',
-                    background: isSelected ? '#f4fbf7' : '#fafcfb',
-                    cursor: 'pointer',
-                    transition: 'all 0.15s ease'
-                  }}
+                  className={`pr-audit-item ${isSelected ? 'selected' : ''}`}
                 >
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
-                    <span style={{ fontWeight: 700, fontSize: 13, color: '#1a2420' }}>
+                  <div className="pr-audit-head">
+                    <span className="pr-audit-repo">
                       {r.owner}/{r.repo} #{r.number}
                     </span>
-                    <span style={{
-                      fontSize: 10,
-                      fontWeight: 800,
-                      padding: '2px 6px',
-                      borderRadius: 4,
-                      background: riskScore > 10 ? '#fee2e2' : '#dcfce7',
-                      color: riskScore > 10 ? '#991b1b' : '#166534'
-                    }}>
+                    <span className={`pr-risk-badge ${riskScore > 10 ? 'high' : ''}`}>
                       Risk {riskScore}
                     </span>
                   </div>
 
-                  <div style={{ display: 'flex', gap: 8, fontSize: 11, color: '#5f6f67' }}>
-                    <span style={{ color: '#dc2626' }}>● {highCount} High</span>
-                    <span style={{ color: '#d97706' }}>● {medCount} Med</span>
-                    <span style={{ color: '#0284c7' }}>● {lowCount} Low</span>
+                  <div className="pr-severity-row">
+                    <span className="pr-severity-item" style={{ color: 'var(--negative)' }}>
+                      <span className="status-dot negative" /> {highCount} High
+                    </span>
+                    <span className="pr-severity-item" style={{ color: 'var(--warning)' }}>
+                      <span className="status-dot warning" /> {medCount} Med
+                    </span>
+                    <span className="pr-severity-item" style={{ color: 'var(--ink-muted)' }}>
+                      {lowCount} Low
+                    </span>
                   </div>
                 </div>
               )
@@ -474,49 +462,54 @@ export function PrReviewView() {
         </div>
 
         {/* Right Column: Review Details */}
-        <div style={{
-          background: '#ffffff',
-          border: '1px solid var(--line)',
-          borderRadius: 14,
-          padding: 24,
-          minHeight: 480
-        }}>
+        <div className="panel-card pr-detail-panel">
           {!selectedReview ? (
-            <div style={{ textAlign: 'center', padding: '60px 0', color: '#7a8883' }}>
-              Select an audit from the left or trigger an analysis to inspect detected issues.
+            <div className="pr-empty-detail">
+              Select an audit from the left or trigger an analysis to inspect detected issues
             </div>
           ) : selectedReview.status === 'PENDING' ? (
-            <div style={{ textAlign: 'center', padding: '60px 0' }}>
-              <div style={{ fontSize: 32, marginBottom: 12 }}>🛡️</div>
-              <h3 style={{ margin: 0, fontSize: 18 }}>PR Analysis Underway</h3>
-              <p style={{ color: '#5f6f67', fontSize: 13, marginTop: 6 }}>
-                Fetching git diff, running multi-vector AST analyzer, and enriching fixes via Google Gemini...
+            <div className="pr-empty-detail">
+              <ShieldAlert size={28} strokeWidth={1.5} style={{ color: 'var(--accent-ink)', marginBottom: 12 }} />
+              <h3 style={{ margin: 0, fontSize: 18, fontWeight: 500, color: 'var(--ink)' }}>PR analysis underway</h3>
+              <p style={{ color: 'var(--ink-secondary)', fontSize: 14, marginTop: 8 }}>
+                Fetching git diff, running multi-vector AST analyzer, and preparing fixes
               </p>
             </div>
           ) : (
             <div>
               {/* Review Header Stats */}
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '1px solid #e1e9e5', paddingBottom: 16, marginBottom: 20 }}>
+              <div className="pr-detail-header">
                 <div>
-                  <h3 style={{ margin: 0, fontSize: 18, color: '#1a2420' }}>
+                  <h3>
                     {selectedReview.owner}/{selectedReview.repo} · Pull Request #{selectedReview.number}
                   </h3>
-                  <div style={{ fontSize: 12, color: '#5f6f67', marginTop: 4 }}>
-                    Status: <b style={{ color: selectedReview.status === 'REJECTED' ? '#dc2626' : '#166534' }}>{selectedReview.status}</b>
-                    {' '}• {selectedReview.files?.length || 0} Files Changed • {selectedReview.issues?.length || 0} Total Violations
+                  <div className="pr-detail-meta">
+                    Status: <b style={{ fontWeight: 500, color: selectedReview.status === 'REJECTED' ? 'var(--negative)' : 'var(--positive)' }}>{selectedReview.status}</b>
+                    {' '}· {selectedReview.files?.length || 0} files changed · {selectedReview.issues?.length || 0} violations
                     {typeof selectedReview.inlineCommentsCount === 'number' && selectedReview.inlineCommentsCount > 0 && (
-                      <> • <b style={{ color: '#256553' }}>{selectedReview.inlineCommentsCount} GitHub inline comment(s)</b></>
+                      <> · <b style={{ fontWeight: 500, color: 'var(--accent-ink)' }}>{selectedReview.inlineCommentsCount} GitHub inline comment(s)</b></>
                     )}
                   </div>
                 </div>
 
-                <div style={{ display: 'flex', gap: 10 }}>
+                <div className="pr-detail-actions">
+                  <button
+                    className="secondary compact"
+                    onClick={() => setReportOpen(!reportOpen)}
+                  >
+                    <FileText size={14} strokeWidth={1.5}/> {reportOpen ? 'Hide Report' : 'View Report'}
+                  </button>
+                  <button
+                    className="secondary compact"
+                    onClick={() => downloadReport(selectedReview)}
+                  >
+                    <Download size={14} strokeWidth={1.5}/> Download .md
+                  </button>
                   <button
                     className="primary compact"
-                    style={{ background: chatOpen ? '#c9772a' : '#256553' }}
                     onClick={() => setChatOpen(!chatOpen)}
                   >
-                    <MessageSquare size={14}/> {chatOpen ? 'Hide PR Agent' : 'Ask PR Agent'}
+                    <MessageSquare size={14} strokeWidth={1.5}/> {chatOpen ? 'Hide PR Agent' : 'Ask PR Agent'}
                   </button>
                   {selectedReview.githubReviewUrl && (
                     <a
@@ -524,37 +517,90 @@ export function PrReviewView() {
                       target="_blank"
                       rel="noreferrer"
                       className="secondary compact"
-                      style={{ textDecoration: 'none', display: 'inline-flex', alignItems: 'center', gap: 6 }}
                     >
-                      <ExternalLink size={14}/> GitHub
+                      <ExternalLink size={14} strokeWidth={1.5}/> GitHub
                     </a>
                   )}
                 </div>
               </div>
 
               {fixSuccess && (
-                <div style={{ background: '#f0fdf4', border: '1px solid #bbf7d0', color: '#166534', padding: '10px 14px', borderRadius: 8, marginBottom: 18, fontSize: 13 }}>
-                  <CheckCircle size={15} style={{ verticalAlign: 'middle', marginRight: 6 }}/>
+                <div className="banner-success" style={{ marginBottom: 16 }}>
+                  <CheckCircle size={16} strokeWidth={1.5}/>
                   {fixSuccess}
+                </div>
+              )}
+
+              {reportOpen && (
+                <div className="pr-report-box">
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
+                    <h4 className="tabular" style={{ margin: 0, fontSize: 15, fontWeight: 500, color: 'var(--ink)' }}>
+                      Executive PR audit report · #{selectedReview.number}
+                    </h4>
+                    <span className="mono" style={{ fontSize: 12, color: 'var(--ink-secondary)' }}>
+                      Risk score: <b>{selectedReview.summary?.riskScore ?? 0}</b>
+                    </span>
+                  </div>
+                  <div className="report-stats-grid">
+                    <div className="stat-box">
+                      <div className="stat-box-label">High severity</div>
+                      <div className="stat-box-value" style={{ color: 'var(--negative)' }}>{selectedReview.summary?.severityDistribution?.HIGH || 0}</div>
+                    </div>
+                    <div className="stat-box">
+                      <div className="stat-box-label">Medium severity</div>
+                      <div className="stat-box-value" style={{ color: 'var(--warning)' }}>{selectedReview.summary?.severityDistribution?.MEDIUM || 0}</div>
+                    </div>
+                    <div className="stat-box">
+                      <div className="stat-box-label">Low severity</div>
+                      <div className="stat-box-value" style={{ color: 'var(--ink-secondary)' }}>{selectedReview.summary?.severityDistribution?.LOW || 0}</div>
+                    </div>
+                    <div className="stat-box">
+                      <div className="stat-box-label">Files changed</div>
+                      <div className="stat-box-value">{selectedReview.files?.length || 0}</div>
+                    </div>
+                  </div>
+                  {selectedReview.files && selectedReview.files.length > 0 && (
+                    <div style={{ marginBottom: 12 }}>
+                      <div style={{ fontSize: 12, fontWeight: 500, color: 'var(--ink-secondary)', marginBottom: 8 }}>Files analyzed</div>
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12 }}>
+                        {selectedReview.files.map(f => (
+                          <div key={f.filename} style={{ display: 'flex', justifyContent: 'space-between', background: 'var(--surface)', padding: '8px 12px', borderRadius: 'var(--radius-sm)', border: '1px solid var(--line)' }}>
+                            <span className="mono"><code>{f.filename}</code> <small style={{ color: 'var(--ink-muted)' }}>({f.status})</small></span>
+                            <span className="mono">
+                              <span style={{ color: 'var(--positive)', marginRight: 8 }}>+{f.additions}</span>
+                              <span style={{ color: 'var(--negative)' }}>-{f.deletions}</span>
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                  <details style={{ fontSize: 12 }}>
+                    <summary style={{ cursor: 'pointer', color: 'var(--accent-ink)', fontWeight: 500 }}>Raw Markdown Report</summary>
+                    <pre className="mono" style={{ marginTop: 8, padding: 12, background: 'var(--terminal-bg)', color: 'var(--terminal-text)', borderRadius: 'var(--radius-md)', overflowX: 'auto', fontSize: 12 }}>
+                      {buildMarkdownReport(selectedReview)}
+                    </pre>
+                  </details>
                 </div>
               )}
 
               {/* Detected Issues List */}
               <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
                 {selectedReview.issues.length === 0 ? (
-                  <div style={{ textAlign: 'center', padding: '40px 0', color: '#166534', background: '#f0fdf4', borderRadius: 10, border: '1px solid #bbf7d0' }}>
-                    <CheckCircle size={28} style={{ marginBottom: 8 }}/>
-                    <div style={{ fontWeight: 700 }}>Zero Violations Detected</div>
-                    <div style={{ fontSize: 12, marginTop: 4, color: '#4b7561' }}>This pull request passed all safety, bug, performance, and complexity checks.</div>
+                  <div className="banner-success" style={{ flexDirection: 'column', textAlign: 'center', padding: '40px 20px' }}>
+                    <CheckCircle size={24} strokeWidth={1.5}/>
+                    <div style={{ fontWeight: 500, fontSize: 15 }}>Zero violations detected</div>
+                    <div style={{ fontSize: 13, color: 'var(--ink-secondary)' }}>This pull request passed all safety, bug, performance, and complexity checks</div>
                   </div>
                 ) : (
                         <>
                           {/* ── Classical AST Issues ── */}
                           {selectedReview.issues.filter(i => !DIFF_CATEGORIES.has(i.category)).length > 0 && (
                             <div>
-                              <div style={{ fontSize: 12, fontWeight: 700, color: '#5f6f67', textTransform: 'uppercase', letterSpacing: 1, marginBottom: 10 }}>
-                                🔍 Static AST Analysis — {selectedReview.issues.filter(i => !DIFF_CATEGORIES.has(i.category)).length} issue(s)
-                        </div>
+                              <div className="pr-issue-group-title">
+                                <Search size={14} strokeWidth={1.5} />
+                                Static AST analysis — {selectedReview.issues.filter(i => !DIFF_CATEGORIES.has(i.category)).length} issue(s)
+                              </div>
                               <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
                                 {selectedReview.issues.filter(i => !DIFF_CATEGORIES.has(i.category)).map(issue => (
                                   <IssueCard key={issue.id} issue={issue} fixingId={fixingId} onApplyFix={handleApplyFix} />
@@ -566,16 +612,12 @@ export function PrReviewView() {
                           {(['SECURITY_DIFF', 'CODE_ALIGNMENT', 'OPTIMIZATION'] as const).map(cat => {
                             const catIssues = selectedReview.issues.filter(i => i.category === cat)
                             if (catIssues.length === 0) return null
-                            const { label, bg, border } = categoryLabel(cat)
+                            const { label } = categoryLabel(cat)
                             return (
                               <div key={cat}>
-                                <div style={{
-                                  fontSize: 12, fontWeight: 700, color: '#1a2420',
-                                  textTransform: 'uppercase', letterSpacing: 1,
-                                  marginBottom: 10, display: 'flex', alignItems: 'center', gap: 6
-                                }}>
+                                <div className="pr-issue-group-title" style={{ color: 'var(--ink)' }}>
                                   {categoryIcon(cat)} {label} — {catIssues.length} issue(s)
-                          </div>
+                                </div>
                                 <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
                                   {catIssues.map(issue => (
                                     <IssueCard key={issue.id} issue={issue} fixingId={fixingId} onApplyFix={handleApplyFix} isDiff />
@@ -592,66 +634,45 @@ export function PrReviewView() {
         </div>
       </div>
 
-      {/* ── Slide-over Interactive Gemini PR Chat Drawer ── */}
+      {/* ── Slide-over Interactive PR Chat Drawer ── */}
       {chatOpen && selectedReview && (
-        <div style={{
-          position: 'fixed',
-          top: 0,
-          right: 0,
-          width: 440,
-          height: '100vh',
-          background: '#ffffff',
-          boxShadow: '-8px 0 32px rgba(0,0,0,0.15)',
-          zIndex: 1000,
-          display: 'flex',
-          flexDirection: 'column'
-        }}>
-          <div style={{ padding: '16px 20px', borderBottom: '1px solid #e1e9e5', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+        <div className="chat-drawer">
+          <div className="chat-drawer-header">
             <div>
-              <h3 style={{ margin: 0, fontSize: 16 }}>PR Agent Discussion</h3>
-              <span style={{ fontSize: 11, color: '#5f6f67' }}>PR #{selectedReview.number} · {selectedReview.owner}/{selectedReview.repo}</span>
+              <h3 style={{ margin: 0, fontSize: 16, fontWeight: 500 }}>PR agent discussion</h3>
+              <span className="mono" style={{ fontSize: 12, color: 'var(--ink-muted)' }}>PR #{selectedReview.number} · {selectedReview.owner}/{selectedReview.repo}</span>
             </div>
-            <button style={{ background: 'transparent', padding: 4, color: '#7a8883' }} onClick={() => setChatOpen(false)}>
-              <X size={18}/>
+            <button style={{ background: 'transparent', padding: 4, color: 'var(--ink-muted)' }} onClick={() => setChatOpen(false)}>
+              <X size={16} strokeWidth={1.5}/>
             </button>
           </div>
 
-          <div style={{ flex: 1, overflowY: 'auto', padding: 18, display: 'flex', flexDirection: 'column', gap: 12 }}>
+          <div className="chat-drawer-messages">
             {chatMessages.map((msg, i) => (
-              <div key={i} style={{
-                alignSelf: msg.role === 'user' ? 'flex-end' : 'flex-start',
-                maxWidth: '85%',
-                padding: '10px 14px',
-                borderRadius: 12,
-                fontSize: 13,
-                lineHeight: 1.5,
-                background: msg.role === 'user' ? '#256553' : '#f4f7f5',
-                color: msg.role === 'user' ? '#ffffff' : '#1a2420'
-              }}>
+              <div key={i} className={`chat-bubble ${msg.role === 'user' ? 'user' : ''}`}>
                 {msg.text}
               </div>
             ))}
             {sendingChat && (
-              <div style={{ alignSelf: 'flex-start', background: '#f4f7f5', padding: '10px 14px', borderRadius: 12, fontSize: 12, color: '#5f6f67' }}>
-                Reasoning with Gemini about PR context...
+              <div className="chat-bubble" style={{ fontSize: 12, color: 'var(--ink-secondary)' }}>
+                Analyzing PR context...
               </div>
             )}
           </div>
 
-          <form onSubmit={handleSendChat} style={{ padding: 16, borderTop: '1px solid #e1e9e5', display: 'flex', gap: 8 }}>
+          <form className="chat-drawer-form" onSubmit={handleSendChat}>
             <input
-              style={{ flex: 1, padding: '8px 12px', borderRadius: 8, border: '1px solid #c9d8d1', fontSize: 13 }}
-              placeholder="Ask about security, fixes, or diff..."
+              placeholder="Ask about security, fixes, or diff"
               value={chatInput}
               onChange={e => setChatInput(e.target.value)}
               disabled={sendingChat}
             />
             <button className="primary compact" type="submit" disabled={sendingChat || !chatInput.trim()}>
-              <Send size={14}/>
+              <Send size={14} strokeWidth={1.5}/>
             </button>
           </form>
         </div>
       )}
-    </div>
+    </section>
   )
 }

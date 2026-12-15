@@ -1,12 +1,14 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useState } from 'react'
 import {
-  Activity, ArrowRight, CheckCircle2, CircleDollarSign, ExternalLink,
-  GitFork, History, LogIn, LogOut, Plus, Server, ShieldCheck,
-  Sparkles, Terminal, UserCheck, X, Zap, Cpu, Award, Webhook, RefreshCw, FileSearch
+  Activity, ArrowRight, CheckCircle2, ExternalLink, FlaskConical,
+  GitFork, History, LayoutGrid, LogIn, LogOut, Plus, Server, ShieldCheck,
+  Terminal, UserCheck, Wrench, X, Zap, Cpu, Award, FileSearch
 } from 'lucide-react'
 import { PrReviewView } from './PrReviewView'
 import { GithubOnboardingView } from './GithubOnboardingView'
 import { LiveRunActivity } from './LiveRunActivity'
+import { Select } from './Select'
+import { Logo } from './Logo'
 import './styles.css'
 
 type MarketplaceAgent = {
@@ -137,6 +139,14 @@ const fallbackMarketplace: MarketplaceAgent[] = [
 
 const statusLabel = (status: string) => status.replaceAll('_', ' ').toLowerCase().replace(/\b\w/g, x => x.toUpperCase())
 
+function agentIcon(slug: string) {
+  if (slug === 'bug-fix') return <Wrench size={16} strokeWidth={1.5} />
+  if (slug === 'dependency-remediation') return <ShieldCheck size={16} strokeWidth={1.5} />
+  if (slug === 'test-repair') return <FlaskConical size={16} strokeWidth={1.5} />
+  if (slug === 'pr-review') return <FileSearch size={16} strokeWidth={1.5} />
+  return <Activity size={16} strokeWidth={1.5} />
+}
+
 function App() {
   // Navigation: 'marketplace' | 'workspace' | 'pr-reviews' | 'github'
   const [activeTab, setActiveTab] = useState<'marketplace' | 'workspace' | 'pr-reviews' | 'github'>('marketplace')
@@ -206,7 +216,7 @@ function App() {
         localStorage.setItem('forgeflow_org', data.orgId)
         setLoginModalOpen(false)
         setAuthError('')
-        setNotice(authModalMode === 'signup' ? `Account created! Welcome, ${data.username}.` : `Welcome back, ${data.username}!`)
+        setNotice(authModalMode === 'signup' ? `Account created for ${data.username}` : `Signed in as ${data.username}`)
         setActiveTab('workspace')
       } else {
         setAuthError(data.error || 'Authentication failed. Please check your credentials.')
@@ -227,7 +237,7 @@ function App() {
     setMySubscriptions([])
     setRuns([])
     setActiveTab('marketplace')
-    setNotice('Logged out successfully.')
+    setNotice('Signed out')
   }
 
   // Fetch Public Marketplace (No auth needed)
@@ -342,7 +352,7 @@ function App() {
   // Handle purchasing an agent from public marketplace
   const handlePurchase = async (agent: MarketplaceAgent) => {
     if (!isAuthenticated) {
-      setNotice('Please sign in to hire agents for your engineering team.')
+      setNotice('Sign in to hire agents for your engineering team')
       return
     }
 
@@ -357,18 +367,18 @@ function App() {
       })
 
       if (res.status === 201) {
-        setNotice(`🎉 Successfully hired ${agent.name}! It is now available in your Workspace.`)
+        setNotice(`Hired ${agent.name} — now available in your workspace`)
         await loadUserData()
         setActiveTab('workspace')
       } else if (res.status === 409) {
-        setNotice(`You already have ${agent.name} in your workforce.`)
+        setNotice(`${agent.name} is already in your workforce`)
         setActiveTab('workspace')
       } else {
         const err = await res.json().catch(() => null)
-        setNotice(err?.detail || err?.error || `Failed to hire ${agent.name} (HTTP ${res.status}).`)
+        setNotice(err?.detail || err?.error || `Failed to hire ${agent.name} (HTTP ${res.status})`)
       }
     } catch {
-      setNotice(`Failed to hire agent. Make sure the backend server is running.`)
+      setNotice('Failed to hire agent. Check that the backend server is running')
     }
   }
 
@@ -376,7 +386,7 @@ function App() {
   const handleDispatch = async (e: React.FormEvent) => {
     e.preventDefault()
     if (!isAgentOwned(selectedAgentForDispatch)) {
-      setNotice(`You must hire this agent from the marketplace before deploying it!`)
+      setNotice('Hire this agent from the marketplace before deploying it')
       return
     }
 
@@ -397,91 +407,103 @@ function App() {
 
       if (res.ok) {
         setOpenDispatchModal(false)
-        setNotice(`Task queued! A remote worker specialized in this skill will claim it.`)
+        setNotice('Task queued. A specialized worker will claim it shortly')
         loadUserData()
       } else {
         const err = await res.json()
-        setNotice(err.detail || 'Could not queue task.')
+        setNotice(err.detail || 'Could not queue task')
       }
     } catch {
-      setNotice('API server unreachable.')
+      setNotice('API server unreachable')
     }
   }
-
-  const totalSpend = useMemo(() => {
-    return runs.reduce((sum, run) => sum + (run.costInr || run.cost || 0), 0)
-  }, [runs])
 
   return (
     <main>
       {/* Top Navbar */}
       <nav>
-        <a className="brand" href="#top">
-          <span className="brand-mark">f</span>forgeflow
-        </a>
-
-        {/* Tab Navigation */}
-        <div className="nav-links">
-          <button
-            className={`nav-tab-btn ${activeTab === 'marketplace' ? 'active' : ''}`}
+        <div className="nav-inner">
+          <a
+            className="brand"
+            href="#top"
             onClick={() => setActiveTab('marketplace')}
           >
-            Public Marketplace
-          </button>
-          <button
-            className={`nav-tab-btn ${activeTab === 'workspace' ? 'active' : ''}`}
-            onClick={() => {
-              if (!isAuthenticated) {
-                setNotice('Please sign in to access your customer workspace.')
-              } else {
-                setActiveTab('workspace')
-              }
-            }}
-          >
-            My Workspace {mySubscriptions.length > 0 && `(${mySubscriptions.length})`}
-          </button>
-          <button
-            className={`nav-tab-btn ${activeTab === 'pr-reviews' ? 'active' : ''}`}
-            onClick={() => setActiveTab('pr-reviews')}
-          >
-            <FileSearch size={14} style={{ verticalAlign: 'middle', marginRight: 4 }}/> PR Insights & Review
-          </button>
-          <button
-            className={`nav-tab-btn ${activeTab === 'github' ? 'active' : ''}`}
-            onClick={() => setActiveTab('github')}
-          >
-            <GitFork size={14} style={{ verticalAlign: 'middle', marginRight: 4 }}/> GitHub App
-          </button>
-        </div>
+            <Logo />
+          </a>
 
-        {/* Auth status & controls */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-          {isAuthenticated ? (
-            <div className="auth-badge">
-              <UserCheck size={15}/> {currentUser || 'User'} ({currentOrg})
-              <button
-                style={{ background: 'transparent', color: '#c35b43', marginLeft: 6, padding: 0 }}
-                onClick={handleLogout}
-                title="Sign out"
-              >
-                <LogOut size={14}/>
-              </button>
-            </div>
-          ) : (
+          {/* Tab Navigation */}
+          <div className="nav-links" role="tablist" aria-label="Primary navigation">
             <button
-              className="primary compact"
-              onClick={() => setLoginModalOpen(true)}
+              role="tab"
+              aria-selected={activeTab === 'marketplace'}
+              className={`nav-tab-btn ${activeTab === 'marketplace' ? 'active' : ''}`}
+              onClick={() => setActiveTab('marketplace')}
             >
-              <LogIn size={15}/> Sign In / Workspace Login
+              <LayoutGrid size={16} strokeWidth={1.5} /> Marketplace
             </button>
-          )}
-          <button
-            className="ghost"
-            onClick={() => setActiveTab('github')}
-            style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}
-          >
-            <GitFork size={16}/> {connectedRepos.length > 0 ? `GitHub (${connectedRepos.length} repos)` : 'Connect GitHub'}
-          </button>
+            <button
+              role="tab"
+              aria-selected={activeTab === 'workspace'}
+              className={`nav-tab-btn ${activeTab === 'workspace' ? 'active' : ''}`}
+              onClick={() => {
+                if (!isAuthenticated) {
+                  setNotice('Sign in to access your workspace')
+                  setLoginModalOpen(true)
+                } else {
+                  setActiveTab('workspace')
+                }
+              }}
+            >
+              <Cpu size={16} strokeWidth={1.5} /> Workspace
+              {mySubscriptions.length > 0 && (
+                <span className="nav-count">{mySubscriptions.length}</span>
+              )}
+            </button>
+            <button
+              role="tab"
+              aria-selected={activeTab === 'pr-reviews'}
+              className={`nav-tab-btn ${activeTab === 'pr-reviews' ? 'active' : ''}`}
+              onClick={() => setActiveTab('pr-reviews')}
+            >
+              <FileSearch size={16} strokeWidth={1.5} /> PR Review
+            </button>
+            <button
+              role="tab"
+              aria-selected={activeTab === 'github'}
+              className={`nav-tab-btn ${activeTab === 'github' ? 'active' : ''}`}
+              onClick={() => setActiveTab('github')}
+            >
+              <GitFork size={16} strokeWidth={1.5} /> GitHub
+              {connectedRepos.length > 0 && (
+                <span className="nav-count">{connectedRepos.length}</span>
+              )}
+            </button>
+          </div>
+
+          {/* Auth status & controls */}
+          <div className="nav-actions">
+            {isAuthenticated ? (
+              <div className="auth-badge">
+                <UserCheck size={16} strokeWidth={1.5} />
+                <span>{currentUser || 'User'}</span>
+                <button
+                  className="auth-logout-btn"
+                  onClick={handleLogout}
+                  title="Sign out"
+                  aria-label="Sign out"
+                >
+                  <LogOut size={16} strokeWidth={1.5} />
+                </button>
+              </div>
+            ) : (
+              <button
+                className="primary compact"
+                onClick={() => setLoginModalOpen(true)}
+              >
+                <LogIn size={16} strokeWidth={1.5} /> Sign in
+              </button>
+            )}
+          </div>
         </div>
       </nav>
 
@@ -489,40 +511,84 @@ function App() {
       {/* TAB 1: PUBLIC MARKETPLACE VIEW (NO AUTH REQUIRED)                         */}
       {/* ========================================================================= */}
       {activeTab === 'marketplace' && (
-        <div>
+        <div className="tab-panel" key="marketplace">
           <section id="top" className="hero">
-            <div className="eyebrow"><Sparkles size={15}/> PUBLIC AI WORKFORCE MARKETPLACE</div>
-            <h1>Hire specialized AI engineers.<br/><em>Pay only for accepted PRs.</em></h1>
-            <p>
-              Discover independently verified, task-specialized AI agents. Unlike generic chatbots,
-              Forgeflow agents investigate GitHub issues, modify private code in sandboxes, run tests, and open clean pull requests.
-            </p>
-            <div className="hero-actions">
-              <a className="primary" href="#catalog">
-                Explore available agents <ArrowRight size={18}/>
-              </a>
-              {isAuthenticated && (
-                <button className="text-button" onClick={() => setActiveTab('workspace')}>
-                  Open your hired workforce ({mySubscriptions.length}) <ArrowRight size={16}/>
-                </button>
-              )}
+            <div className="hero-copy">
+              <div className="eyebrow">
+                <span className="status-dot live" />
+                Engineering agent marketplace
+              </div>
+              <h1>Hire specialized AI engineers. Pay only for accepted PRs</h1>
+              <p>
+                Discover verified, task-specialized agents that investigate GitHub issues,
+                patch private repositories in isolated sandboxes, run test suites, and open clean pull requests.
+              </p>
+              <div className="hero-actions">
+                <a className="primary" href="#catalog">
+                  Explore available agents <ArrowRight size={16} strokeWidth={1.5} />
+                </a>
+                {isAuthenticated ? (
+                  <button className="secondary" onClick={() => setActiveTab('workspace')}>
+                    Open workforce ({mySubscriptions.length}) <ArrowRight size={16} strokeWidth={1.5} />
+                  </button>
+                ) : (
+                  <button className="secondary" onClick={() => setActiveTab('github')}>
+                    Connect GitHub <GitFork size={16} strokeWidth={1.5} />
+                  </button>
+                )}
+              </div>
+              <div className="trust-row">
+                <span><Award size={16} strokeWidth={1.5} /> Verified resolution benchmarks</span>
+                <span><ShieldCheck size={16} strokeWidth={1.5} /> Isolated sandbox execution</span>
+              </div>
             </div>
-            <div className="trust-row">
-              <span><CheckCircle2 size={16}/> Public & Unrestricted Catalog</span>
-              <span><Award size={16}/> Verified Resolution Benchmarks</span>
-              <span><ShieldCheck size={16}/> Isolated Sandboxed Execution</span>
+
+            <div className="hero-preview" aria-label="Sample agent execution preview">
+              <div className="hero-preview-header">
+                <div className="hero-preview-title">
+                  <span className="status-dot live" />
+                  <span>#142 · NullPointerException in PaymentRetryService</span>
+                </div>
+                <span className="tag ready">PR opened</span>
+              </div>
+              <div className="hero-preview-meta mono">
+                <span>acme/payments-core</span>
+                <span>3m 40s · ₹320</span>
+              </div>
+              <div className="hero-preview-terminal">
+                <div className="hero-preview-line">
+                  <span className="dim">01</span>
+                  <span>sbfl.ochiai → PaymentRetryService.java:84 (0.94)</span>
+                </div>
+                <div className="hero-preview-line">
+                  <span className="dim">02</span>
+                  <span>ast.slice → 3 callers, 128 tokens</span>
+                </div>
+                <div className="hero-preview-line">
+                  <span className="dim">03</span>
+                  <span>critic.audit → assertions preserved, build green</span>
+                </div>
+                <div className="hero-preview-diff">
+                  <div className="diff-del">- final String key = receipt.getIdempotencyKey().trim();</div>
+                  <div className="diff-add">+ final String key = Objects.requireNonNullElse(receipt.getIdempotencyKey(), "").trim();<span className="terminal-cursor" aria-hidden="true" /></div>
+                </div>
+              </div>
+              <div className="hero-preview-footer">
+                <span>Bug Fix Specialist</span>
+                <span className="mono">94.8% test resolution</span>
+              </div>
             </div>
           </section>
 
           {/* Catalog Section */}
-          <section id="catalog" className="section" style={{ paddingTop: 30 }}>
+          <section id="catalog" className="section section-compact-top">
             <div className="section-top">
               <div>
-                <span className="kicker">FIRST-PARTY SPECIALIST CATALOG</span>
-                <h2>Discover & Hire AI Employees</h2>
+                <span className="kicker">First-party specialist catalog</span>
+                <h2>Discover & hire AI employees</h2>
               </div>
-              <span className="text-button">
-                Showing {marketplaceAgents.length} verified engineering specialists
+              <span className="text-button mono">
+                {marketplaceAgents.length} verified specialists
               </span>
             </div>
 
@@ -532,25 +598,36 @@ function App() {
                 return (
                   <article className="agent-card" key={agent.slug}>
                     <div className="card-top">
-                      <div className="agent-icon"><Activity/></div>
+                      <div className="card-identity">
+                        <div className="agent-icon">{agentIcon(agent.slug)}</div>
+                        <div>
+                          <h3>{agent.name}</h3>
+                          <span className="version-tag">v{agent.version}</span>
+                        </div>
+                      </div>
                       {owned ? (
-                        <span className="owned-badge"><CheckCircle2 size={12}/> Hired</span>
+                        <span className="owned-badge"><CheckCircle2 size={14} strokeWidth={1.5} /> Hired</span>
                       ) : (
                         <span className="tag ready">{agent.availability}</span>
                       )}
                     </div>
 
-                    <h3>{agent.name} <small style={{ fontSize: 11, color: '#7a8883' }}>v{agent.version}</small></h3>
                     <p>{agent.description}</p>
 
-                    <div className="benchmark-badge">
-                      <span><b>{agent.verifiedSuccessRate}%</b> Test resolution rate</span>
-                      <span><b>{agent.medianResolutionTime}</b> Median time</span>
+                    <div className="card-stats">
+                      <div className="card-stat">
+                        <b>{agent.verifiedSuccessRate}%</b>
+                        <span>Test resolution rate</span>
+                      </div>
+                      <div className="card-stat">
+                        <b>{agent.medianResolutionTime}</b>
+                        <span>Median time</span>
+                      </div>
                     </div>
 
                     <div className="capabilities-list">
                       {agent.capabilities.map(cap => (
-                        <span className="cap-pill" key={cap}>{cap}</span>
+                        <span className="cap-item" key={cap}>{cap}</span>
                       ))}
                     </div>
 
@@ -561,23 +638,21 @@ function App() {
 
                     {owned ? (
                       <button
-                        className="outline"
-                        style={{ background: '#eef8f3', borderColor: '#a7d5be' }}
+                        className="outline agent-card-cta"
                         onClick={() => {
                           setSelectedAgentForDispatch(agent.slug)
                           setActiveTab('workspace')
                           setOpenDispatchModal(true)
                         }}
                       >
-                        Deploy from Workspace <ArrowRight size={16}/>
+                        Deploy from Workspace <ArrowRight size={16} strokeWidth={1.5} />
                       </button>
                     ) : (
                       <button
-                        className="primary"
-                        style={{ marginTop: 14, justifyContent: 'center' }}
+                        className="primary agent-card-cta"
                         onClick={() => handlePurchase(agent)}
                       >
-                        Hire Agent ({agent.price.split('/')[0].trim()}) <ArrowRight size={16}/>
+                        Hire Agent ({agent.price.split('/')[0].trim()}) <ArrowRight size={16} strokeWidth={1.5} />
                       </button>
                     )}
                   </article>
@@ -588,17 +663,90 @@ function App() {
 
           {/* Trust & Architecture Guardrails */}
           <section id="trust" className="trust-section">
-            <div>
-              <span className="kicker">DEFENSIBLE PROPRIETARY MOATS</span>
-              <h2>Why prompted wrappers fail and Forgeflow wins.</h2>
-            </div>
-            <div className="guardrails">
-              <p><Zap/> <b>Voyage AI Code RAG (voyage-code-3):</b> State-of-the-art dense code embeddings stored in MongoDB</p>
-              <p><Server/> <b>Compiler AST Graph Slicing:</b> Traces class hierarchies and cuts prompt tokens by 90%</p>
-              <p><Activity/> <b>MongoDB Vector Episodic Memory:</b> Recalls top verified PR patches from similar historical bugs</p>
-              <p><ShieldCheck/> <b>AST Diff Safety Gate:</b> Blocks diffs that delete test assertions or break public API contracts</p>
+            <div className="trust-inner">
+              <div className="trust-copy">
+                <span className="kicker">Architecture & safety</span>
+                <h2>Why prompted wrappers fail and Forgeflow holds</h2>
+                <p>
+                  Every agent run slices the repository graph, checks historical verified patches,
+                  and passes an AST safety gate before opening a pull request.
+                </p>
+                <button className="secondary compact" onClick={() => setActiveTab('pr-reviews')}>
+                  Inspect PR Review <ArrowRight size={14} strokeWidth={1.5} />
+                </button>
+              </div>
+              <div className="guardrails">
+                <div className="guardrail-card">
+                  <div className="guardrail-head">
+                    <Zap size={16} strokeWidth={1.5} />
+                    <span>Voyage AI Code RAG</span>
+                  </div>
+                  <p>Dense voyage-code-3 embeddings indexed in MongoDB locate relevant symbols across large repositories</p>
+                </div>
+                <div className="guardrail-card">
+                  <div className="guardrail-head">
+                    <Server size={16} strokeWidth={1.5} />
+                    <span>Compiler AST Graph Slicing</span>
+                  </div>
+                  <p>Traces class hierarchies and call sites to cut prompt tokens by 90% without losing context</p>
+                </div>
+                <div className="guardrail-card">
+                  <div className="guardrail-head">
+                    <Activity size={16} strokeWidth={1.5} />
+                    <span>Vector Episodic Memory</span>
+                  </div>
+                  <p>Recalls verified PR patches from similar historical bugs before generating a candidate fix</p>
+                </div>
+                <div className="guardrail-card">
+                  <div className="guardrail-head">
+                    <ShieldCheck size={16} strokeWidth={1.5} />
+                    <span>AST Diff Safety Gate</span>
+                  </div>
+                  <p>Blocks diffs that delete test assertions, weaken checks, or break public API contracts</p>
+                </div>
+              </div>
             </div>
           </section>
+
+          {/* Marketplace Footer */}
+          <footer className="site-footer">
+            <div className="site-footer-inner">
+              <div className="site-footer-brand">
+                <a className="brand" href="#top" onClick={() => setActiveTab('marketplace')}>
+                  <Logo />
+                </a>
+                <p>
+                  Task-specialized engineering agents for GitHub issues, dependency remediation, test repair, and PR audits.
+                </p>
+              </div>
+              <div className="site-footer-links">
+                <a href="#catalog">Catalog</a>
+                <a href="#trust">Architecture</a>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!isAuthenticated) {
+                      setLoginModalOpen(true)
+                    } else {
+                      setActiveTab('workspace')
+                    }
+                  }}
+                >
+                  Workspace
+                </button>
+                <button type="button" onClick={() => setActiveTab('pr-reviews')}>
+                  PR Review
+                </button>
+                <button type="button" onClick={() => setActiveTab('github')}>
+                  GitHub App
+                </button>
+              </div>
+            </div>
+            <div className="site-footer-bottom">
+              <span>© 2026 Forgeflow</span>
+              <span className="mono">Sandboxed execution · Pay per accepted PR</span>
+            </div>
+          </footer>
         </div>
       )}
 
@@ -606,48 +754,48 @@ function App() {
       {/* TAB 2: PRIVATE CUSTOMER WORKSPACE (AUTH REQUIRED)                        */}
       {/* ========================================================================= */}
       {activeTab === 'workspace' && (
-        <div>
+        <div className="tab-panel" key="workspace">
           {/* Customer Organization Banner */}
-          <section className="metrics" style={{ marginTop: 0 }}>
+          <section className="metrics">
             <div>
               <b>{mySubscriptions.length}</b>
-              <span>hired specialized agents</span>
+              <span>Hired specialized agents</span>
             </div>
             <div>
               <b>{runs.length}</b>
-              <span>backlog issues resolved</span>
+              <span>Backlog issues resolved</span>
             </div>
             <div>
               <b>₹{budgetInfo.availableBalanceInr.toFixed(0)}</b>
-              <span>available ledger balance (Phase 3)</span>
+              <span>Available ledger balance</span>
             </div>
           </section>
 
           {/* Section: Hired Workforce */}
-          <section className="section" style={{ paddingBottom: 40 }}>
+          <section className="section section-compact-bottom">
             <div className="section-top">
               <div>
-                <span className="kicker">YOUR HIRED WORKFORCE</span>
-                <h2>Active AI Employees</h2>
+                <span className="kicker">Your hired workforce</span>
+                <h2>Active AI employees</h2>
               </div>
               <button
                 className="primary compact"
                 onClick={() => setOpenDispatchModal(true)}
                 disabled={mySubscriptions.length === 0}
               >
-                <Plus size={16}/> Dispatch issue to agent
+                <Plus size={16} strokeWidth={1.5} /> Dispatch issue to agent
               </button>
             </div>
 
             {mySubscriptions.length > 0 ? (
-              <div className="agent-grid" style={{ gridTemplateColumns: 'repeat(auto-fill, minmax(320px, 1fr))' }}>
+              <div className="agent-grid">
                 {mySubscriptions.map(sub => {
                   const meta = marketplaceAgents.find(a => a.slug === sub.agentSlug)
                   return (
-                    <article className="agent-card" key={sub.id} style={{ minHeight: 240 }}>
+                    <article className="agent-card workspace-card" key={sub.id}>
                       <div className="card-top">
-                        <div className="agent-icon"><Cpu/></div>
-                        <span className="owned-badge"><CheckCircle2 size={12}/> Ready for work</span>
+                        <div className="agent-icon"><Cpu size={18} strokeWidth={1.5} /></div>
+                        <span className="owned-badge"><CheckCircle2 size={14} strokeWidth={1.5} /> Ready for work</span>
                       </div>
                       <h3>{sub.agentName}</h3>
                       <p>{meta?.description || 'Hired AI specialist'}</p>
@@ -662,7 +810,7 @@ function App() {
                           setOpenDispatchModal(true)
                         }}
                       >
-                        Assign GitHub Issue <ArrowRight size={16}/>
+                        Assign GitHub Issue <ArrowRight size={16} strokeWidth={1.5} />
                       </button>
                     </article>
                   )
@@ -670,28 +818,28 @@ function App() {
               </div>
             ) : (
               <div className="empty-state-card">
-                <h3>You haven't hired any agents yet.</h3>
-                <p>Browse the public marketplace to find and hire an agent for your tech stack.</p>
+                  <h3>No agents hired yet</h3>
+                  <p>Browse the public marketplace to hire an agent for your tech stack</p>
                 <button
                   className="primary"
-                  style={{ marginTop: 14 }}
+                    style={{ marginTop: 16 }}
                   onClick={() => setActiveTab('marketplace')}
                 >
-                  Browse Marketplace <ArrowRight size={16}/>
+                    Browse Marketplace <ArrowRight size={16} strokeWidth={1.5} />
                 </button>
               </div>
             )}
           </section>
 
           {/* Section: Distributed Workers */}
-          <section className="section" style={{ paddingTop: 0, paddingBottom: 40 }}>
+          <section className="section section-flush-top section-compact-bottom">
             <div className="section-top">
               <div>
-                <span className="kicker">EXECUTION FLEET</span>
-                <h2>Dedicated Worker Nodes</h2>
+                <span className="kicker">Execution fleet</span>
+                <h2>Dedicated worker nodes</h2>
               </div>
-              <span className="text-button">
-                {workers.filter(w => w.status !== 'OFFLINE').length || 1} online server(s)
+              <span className="text-button mono">
+                {workers.filter(w => w.status !== 'OFFLINE').length || 1} online
               </span>
             </div>
 
@@ -699,11 +847,11 @@ function App() {
               {workers.length > 0 ? workers.map(w => (
                 <div className="worker-card" key={w.workerId}>
                   <div className="worker-card-header">
-                    <h4><Server size={16}/> {w.workerId}</h4>
+                    <h4><Server size={16} strokeWidth={1.5} /> {w.workerId}</h4>
                     <span className={`worker-pill ${w.status === 'BUSY' ? 'busy' : ''}`}>{w.status}</span>
                   </div>
                   <p>Host: {w.hostname} ({w.ipAddress})</p>
-                  <p>Jobs processed: {w.completedRunsCount}</p>
+                  <p className="tabular">Jobs processed: {w.completedRunsCount}</p>
                   <div className="skill-tags">
                     {w.supportedSkills.map(s => <span className="skill-tag" key={s}>{s}</span>)}
                   </div>
@@ -711,7 +859,7 @@ function App() {
               )) : (
                 <div className="worker-card">
                   <div className="worker-card-header">
-                    <h4><Server size={16}/> worker-node-daemon-1</h4>
+                      <h4><Server size={16} strokeWidth={1.5} /> worker-node-daemon-1</h4>
                     <span className="worker-pill">STANDBY</span>
                   </div>
                   <p>Host: srv-remote-us.forgeflow.net (192.168.1.12)</p>
@@ -727,11 +875,11 @@ function App() {
           </section>
 
           {/* Section: Task Run History & Diffs */}
-          <section className="section runs" style={{ paddingTop: 0 }}>
+          <section className="section runs">
             <div className="section-top">
               <div>
-                <span className="kicker">WORK QUEUE & AUDIT TRAIL</span>
-                <h2>Execution History & Pull Requests</h2>
+                <span className="kicker">Work queue and audit trail</span>
+                <h2>Execution history & pull requests</h2>
               </div>
             </div>
 
@@ -748,26 +896,14 @@ function App() {
                 const isActive = ['QUEUED', 'RUNNING', 'INVESTIGATING', 'PATCHING', 'VERIFYING'].includes(run.status)
                 const showLiveLog = isActive || Boolean(expandedLogRuns[run.id])
                 return (
-                <div
-                  className="run-row"
-                  key={run.id}
-                  style={{
-                    borderTop: '1px solid var(--line)',
-                    padding: '16px 20px'
-                  }}
-                >
-                  <div
-                    style={{
-                      display: 'grid',
-                      gridTemplateColumns: '2fr 1.1fr 1.3fr 0.8fr 1fr'
-                    }}
-                  >
+                  <div className="run-row" key={run.id}>
+                    <div className="run-row-grid">
                   <div>
-                    <b>#{run.issueNumber} · {run.issueTitle}</b>
+                        <b className="tabular">#{run.issueNumber} · {run.issueTitle}</b>
                     <small>{run.repository}</small>
                     {run.currentStep && (
                       <div className="run-step-badge">
-                        <Terminal size={11} style={{ verticalAlign: 'middle', marginRight: 4 }}/>
+                            <Terminal size={12} strokeWidth={1.5} />
                         {run.currentStep}
                       </div>
                     )}
@@ -777,13 +913,13 @@ function App() {
 
                   <div>
                     <span className={'status ' + run.status.toLowerCase()}><i/>{statusLabel(run.status)}</span>
-                    <small style={{ color: '#7a8883', display: 'block', marginTop: 4 }}>
+                        <small>
                       {run.assignedWorkerId ? `Node: ${run.assignedWorkerId}` : 'Awaiting worker'}
                     </small>
                   </div>
 
                   <div>
-                    <b>₹{(run.costInr || run.cost || 0).toFixed(0)}</b>
+                        <b className="tabular">₹{(run.costInr || run.cost || 0).toFixed(0)}</b>
                     {(run.inputTokens || run.outputTokens) ? (
                       <div className="token-stat">{run.inputTokens} in / {run.outputTokens} out</div>
                     ) : <div className="token-stat">Budget Capped</div>}
@@ -792,32 +928,23 @@ function App() {
                   <div>
                     {run.pullRequestUrl ? (
                       <a href={run.pullRequestUrl} target="_blank" rel="noreferrer" className="pr-link">
-                        Review PR <ExternalLink size={12}/>
+                            Review PR <ExternalLink size={14} strokeWidth={1.5} />
                       </a>
                     ) : (
-                      <span style={{ fontSize: 11, color: '#889590' }}>{isActive ? 'In Progress' : 'Finished'}</span>
+                            <span className="mono" style={{ fontSize: 12, color: 'var(--ink-muted)' }}>{isActive ? 'In progress' : 'Finished'}</span>
                     )}
                     {!isActive && (
                       <button
                         type="button"
-                        onClick={() => setExpandedLogRuns(prev => ({ ...prev, [run.id]: !prev[run.id] }))}
-                        style={{
-                          display: 'block',
-                          marginTop: 6,
-                          background: 'none',
-                          border: 'none',
-                          padding: 0,
-                          color: '#256553',
-                          fontSize: 11,
-                          cursor: 'pointer'
-                        }}
+                            className="text-action-btn"
+                            onClick={() => setExpandedLogRuns(prev => ({ ...prev, [run.id]: !prev[run.id] }))}
                       >
                         {showLiveLog ? 'Hide Live Log' : 'View Step Log'}
                       </button>
                     )}
                     {run.diffSummary && (
-                      <details style={{ marginTop: 6, fontSize: 11 }}>
-                        <summary style={{ cursor: 'pointer', color: '#256553' }}>Inspect Patch</summary>
+                          <details style={{ marginTop: 8, fontSize: 12 }}>
+                            <summary style={{ cursor: 'pointer', color: 'var(--accent-ink)' }}>Inspect Patch</summary>
                         <div className="diff-box">{run.diffSummary}</div>
                       </details>
                     )}
@@ -827,8 +954,8 @@ function App() {
                 </div>
               )}) : (
                 <div className="empty">
-                  <History size={22}/>
-                  <span>No tasks run yet. Click "Dispatch issue to agent" to initiate work.</span>
+                    <History size={20} strokeWidth={1.5} />
+                    <span>No tasks run yet. Click "Dispatch issue to agent" to initiate work</span>
                 </div>
               )}
             </div>
@@ -840,22 +967,26 @@ function App() {
       {/* TAB 3: PR INSIGHTS & CODE REVIEW (INTEGRATED PR-ANALYSIS)                 */}
       {/* ========================================================================= */}
       {activeTab === 'pr-reviews' && (
-        <PrReviewView />
+        <div className="tab-panel" key="pr-reviews">
+          <PrReviewView />
+        </div>
       )}
 
       {/* ========================================================================= */}
       {/* TAB 4: 1-CLICK GITHUB APP ONBOARDING & PER-REPO AUTOMATION RULES          */}
       {/* ========================================================================= */}
       {activeTab === 'github' && (
-        <GithubOnboardingView
-          orgId={currentOrg || 'demo-org'}
-          onNotify={msg => setNotice(msg)}
-          onSelectRepoForDispatch={repoFullName => {
-            setForm(f => ({ ...f, repository: repoFullName }))
-            setActiveTab('workspace')
-            setOpenDispatchModal(true)
-          }}
-        />
+        <div className="tab-panel" key="github">
+          <GithubOnboardingView
+            orgId={currentOrg || 'demo-org'}
+            onNotify={msg => setNotice(msg)}
+            onSelectRepoForDispatch={repoFullName => {
+              setForm(f => ({ ...f, repository: repoFullName }))
+              setActiveTab('workspace')
+              setOpenDispatchModal(true)
+            }}
+          />
+        </div>
       )}
 
       {/* Toast Notification */}
@@ -871,9 +1002,9 @@ function App() {
         <div className="modal-backdrop" onMouseDown={() => setLoginModalOpen(false)}>
           <form className="modal" onSubmit={handleAuthSubmit} onMouseDown={e => e.stopPropagation()}>
             <button type="button" className="close" onClick={() => setLoginModalOpen(false)}>
-              <X size={18}/>
+              <X size={16} strokeWidth={1.5} />
             </button>
-            <div style={{ display: 'flex', gap: 10, marginBottom: 16 }}>
+            <div style={{ display: 'flex', gap: 8, marginBottom: 16 }}>
               <button
                 type="button"
                 className={authModalMode === 'login' ? 'primary compact' : 'ghost compact'}
@@ -886,24 +1017,16 @@ function App() {
                 className={authModalMode === 'signup' ? 'primary compact' : 'ghost compact'}
                 onClick={() => { setAuthModalMode('signup'); setAuthError(''); }}
               >
-                Create Account (Sign Up)
+                Create Account
               </button>
             </div>
 
-            <span className="kicker">WORKSPACE ACCESS</span>
-            <h2>{authModalMode === 'signup' ? 'Create a New Account' : 'Sign In to Your Workspace'}</h2>
-            <p>{authModalMode === 'signup' ? 'Register your username and password to secure your workspace.' : 'Enter your registered credentials to access your hired AI employees.'}</p>
+            <span className="kicker">Workspace access</span>
+            <h2>{authModalMode === 'signup' ? 'Create a new account' : 'Sign in to your workspace'}</h2>
+            <p>{authModalMode === 'signup' ? 'Register your username and password to secure your workspace' : 'Enter your credentials to access your hired AI employees'}</p>
 
             {authError && (
-              <div style={{
-                background: '#fee2e2',
-                color: '#b91c1c',
-                padding: '10px 14px',
-                borderRadius: 8,
-                fontSize: 12,
-                marginBottom: 14,
-                border: '1px solid #f87171'
-              }}>
+              <div className="banner-error" style={{ marginBottom: 16 }}>
                 {authError}
               </div>
             )}
@@ -955,24 +1078,24 @@ function App() {
         <div className="modal-backdrop" onMouseDown={() => setOpenDispatchModal(false)}>
           <form className="modal" onSubmit={handleDispatch} onMouseDown={e => e.stopPropagation()}>
             <button type="button" className="close" onClick={() => setOpenDispatchModal(false)}>
-              <X size={18}/>
+              <X size={16} strokeWidth={1.5} />
             </button>
-            <span className="kicker">DISPATCH TO HIRED AGENT</span>
-            <h2>Queue an Engineering Issue</h2>
-            <p>Select which of your hired agents will investigate, apply patches, and run tests.</p>
+            <span className="kicker">Dispatch to hired agent</span>
+            <h2>Queue an engineering issue</h2>
+            <p>Select which hired agent will investigate, apply patches, and run tests</p>
 
             <label>
               Select Hired Agent
-              <select
+              <Select
                 value={selectedAgentForDispatch}
-                onChange={e => setSelectedAgentForDispatch(e.target.value)}
-              >
-                {mySubscriptions.map(sub => (
-                  <option key={sub.agentSlug} value={sub.agentSlug}>
-                    {sub.agentName}
-                  </option>
-                ))}
-              </select>
+                onChange={setSelectedAgentForDispatch}
+                options={mySubscriptions.map(sub => ({
+                  value: sub.agentSlug,
+                  label: sub.agentName,
+                  hint: sub.agentSlug
+                }))}
+                placeholder="Choose an agent"
+              />
             </label>
 
             <label>
