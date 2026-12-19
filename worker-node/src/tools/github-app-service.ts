@@ -2,7 +2,7 @@ import { Octokit } from '@octokit/rest';
 import { createAppAuth } from '@octokit/auth-app';
 import * as fs from 'fs';
 import * as path from 'path';
-import { execSync } from 'child_process';
+import { execFileSync } from 'child_process';
 import { config } from '../config.js';
 
 export class GitHubAppService {
@@ -39,6 +39,12 @@ export class GitHubAppService {
         });
         const { data: authData } = await installationOctokit.rest.apps.createInstallationAccessToken({
           installation_id: installation.id,
+          repositories: [repo],
+          permissions: {
+            contents: 'write',
+            pull_requests: 'write',
+            metadata: 'read',
+          },
         });
         return { octokit: installationOctokit, token: authData.token };
       } catch (err: any) {
@@ -63,11 +69,30 @@ export class GitHubAppService {
 
     const { token } = await this.getOctokitAndToken(owner, repo);
 
-    // Clone target repository cleanly into destination directory
+    // Clone target repository cleanly using argument array (no shell interpolation)
     const authenticatedCloneUrl = `https://x-access-token:${token}@github.com/${owner}/${repo}.git`;
-    execSync(`git clone --depth 1 ${authenticatedCloneUrl} "${destinationDir}"`, { stdio: 'pipe' });
+    execFileSync('git', ['clone', '--depth', '1', authenticatedCloneUrl, destinationDir], { stdio: 'pipe' });
 
     return token;
+  }
+
+  /**
+   * Revoke a short-lived installation access token immediately after a run completes.
+   */
+  async revokeInstallationToken(token: string): Promise<void> {
+    if (!token || token === this.patToken) return;
+    try {
+      await fetch('https://api.github.com/installation/token', {
+        method: 'DELETE',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          Accept: 'application/vnd.github+json',
+        },
+        signal: AbortSignal.timeout(5000),
+      });
+    } catch {
+      // Non-blocking: token expires automatically within 1 hour
+    }
   }
 
   /**

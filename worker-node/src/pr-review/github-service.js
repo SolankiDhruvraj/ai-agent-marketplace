@@ -92,6 +92,45 @@ export async function getPullRequestDetails({ owner, repo, pullNumber }) {
   };
 }
 
+const MAX_INLINE_COMMENTS = parseInt(process.env.MAX_INLINE_COMMENTS || '50', 10);
+const GITHUB_FETCH_CONCURRENCY = parseInt(process.env.GITHUB_FETCH_CONCURRENCY || '6', 10);
+const SKIP_CONTENT_EXT_RE = /\.(min\.js|min\.css|map|svg|png|jpg|jpeg|gif|webp|ico|woff2?|ttf|eot|pdf|zip|tar|gz|mp4|mp3|lock|snap|sum)$/i;
+
+async function mapWithConcurrency(items, limit, workerFn) {
+  const results = new Array(items.length);
+  let nextIdx = 0;
+  const runners = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (nextIdx < items.length) {
+      const currentIdx = nextIdx++;
+      results[currentIdx] = await workerFn(items[currentIdx], currentIdx);
+    }
+  });
+  await Promise.all(runners);
+  return results;
+}
+
+function detectCodeFenceLang(filename = '') {
+  if (/\.tsx$/i.test(filename)) return 'tsx';
+  if (/\.ts$/i.test(filename)) return 'ts';
+  if (/\.jsx$/i.test(filename)) return 'jsx';
+  if (/\.(js|mjs|cjs)$/i.test(filename)) return 'js';
+  if (/\.py$/i.test(filename)) return 'python';
+  if (/\.java$/i.test(filename)) return 'java';
+  if (/\.go$/i.test(filename)) return 'go';
+  if (/\.rs$/i.test(filename)) return 'rust';
+  if (/\.ya?ml$/i.test(filename)) return 'yaml';
+  if (/\.json$/i.test(filename)) return 'json';
+  if (/\.sql$/i.test(filename)) return 'sql';
+  if (/\.sh$/i.test(filename)) return 'bash';
+  return 'js';
+}
+
+function shouldFetchFullContent(file, status) {
+  if (status === 'deleted') return false;
+  if (SKIP_CONTENT_EXT_RE.test(file.filename || '')) return false;
+  return status === 'added' || !file.patch;
+}
+
 export async function getPullRequestFiles({ owner, repo, pullNumber, maxPages = 10 }) {
   if (!process.env.GH_TOKEN) {
     throw new Error('GH_TOKEN is not set in environment');
@@ -112,38 +151,36 @@ export async function getPullRequestFiles({ owner, repo, pullNumber, maxPages = 
 
     allFiles.push(...data);
 
-    if (data.length < 100 || page >= maxPages) { // Limit to maxPages * 100 files
+    if (data.length < 100 || page >= maxPages) {
       break;
     }
 
     page += 1;
   }
 
-  return Promise.all(
-    allFiles.map(async (file) => {
-      const status = normalizeFileStatus(file.status);
-      const enrichedFile = {
-        filename: file.filename,
-        previousFilename: file.previous_filename || null,
-        status,
-        additions: file.additions,
-        deletions: file.deletions,
-        changes: file.changes,
-        patch: file.patch || null
-      };
+  return mapWithConcurrency(allFiles, GITHUB_FETCH_CONCURRENCY, async (file) => {
+    const status = normalizeFileStatus(file.status);
+    const enrichedFile = {
+      filename: file.filename,
+      previousFilename: file.previous_filename || null,
+      status,
+      additions: file.additions,
+      deletions: file.deletions,
+      changes: file.changes,
+      patch: file.patch || null
+    };
 
-      if (status === 'added' || (!enrichedFile.patch && status !== 'deleted')) {
-        enrichedFile.content = await getFileContentAtRef({
-          owner,
-          repo,
-          path: file.filename,
-          ref: refs.headSha
-        });
-      }
+    if (shouldFetchFullContent(file, status)) {
+      enrichedFile.content = await getFileContentAtRef({
+        owner,
+        repo,
+        path: file.filename,
+        ref: refs.headSha
+      });
+    }
 
-      return enrichedFile;
-    })
-  );
+    return enrichedFile;
+  });
 }
 
 
@@ -208,12 +245,18 @@ function formatCategoryBadge(category) {
   }
 }
 
-export function buildInlineReviewComments({ files = [], issues = [] }) {
+export function buildInlineReviewComments({ files = [], issues = [], maxComments = MAX_INLINE_COMMENTS }) {
   const fileMap = new Map(files.map((f) => [f.filename, f]));
   const severityIcon = { HIGH: '🔴', MEDIUM: '🟡', LOW: '🔵' };
+  const severityRank = { HIGH: 3, MEDIUM: 2, LOW: 1 };
   const grouped = new Map();
 
-  for (const issue of issues) {
+  // Prioritize HIGH severity comments first so large PRs never drop critical findings
+  const orderedIssues = [...issues].sort(
+    (a, b) => (severityRank[b.severity] || 0) - (severityRank[a.severity] || 0)
+  );
+
+  for (const issue of orderedIssues) {
     if (!issue.file) continue;
     const file = fileMap.get(issue.file);
     if (!file?.patch) continue;
@@ -224,13 +267,22 @@ export function buildInlineReviewComments({ files = [], issues = [] }) {
 
     if (!loc || !loc.line) continue;
 
+    const key = `${issue.file}::${loc.side}::${loc.line}`;
+    if (!grouped.has(key) && grouped.size >= maxComments) {
+      continue;
+    }
+
     const icon = severityIcon[issue.severity] || '🔵';
     const catBadge = formatCategoryBadge(issue.category);
+    const cweTag = issue.cwe ? ` (${issue.cwe})` : '';
     const fix = issue.aiFixCode || issue.fixCode;
     const explanation = issue.aiExplanation || issue.suggestion;
+    const optImpact = issue.aiOptimizationImpact || issue.optimizationImpact;
+    const secNote = issue.aiSecurityNote;
+    const lang = detectCodeFenceLang(issue.file);
 
     const parts = [
-      `**${icon} ${issue.severity} · ${catBadge}** — \`${issue.type}\``,
+      `**${icon} ${issue.severity} · ${catBadge}** — \`${issue.type}\`${cweTag}`,
       ``,
       issue.message
     ];
@@ -239,12 +291,31 @@ export function buildInlineReviewComments({ files = [], issues = [] }) {
       parts.push(``, `> 💡 ${explanation}`);
     }
 
+    if (secNote) {
+      parts.push(`> 🔒 **Security:** ${secNote}`);
+    }
+
+    if (optImpact) {
+      parts.push(`> ⚡ **Optimization Impact:** ${optImpact}`);
+    }
+
     if (fix) {
-      parts.push(``, `**Suggested Fix:**`, `\`\`\`js`, fix.trim(), `\`\`\``);
+      parts.push(``, `**Suggested Fix:**`, `\`\`\`${lang}`, fix.trim(), `\`\`\``);
+    }
+
+    if (issue.aiSuggestedTests) {
+      parts.push(
+        ``,
+        `<details><summary>🧪 Suggested Unit Test</summary>`,
+        ``,
+        `\`\`\`${lang}`,
+        issue.aiSuggestedTests.trim(),
+        `\`\`\``,
+        `</details>`
+      );
     }
 
     const commentText = parts.join('\n');
-    const key = `${issue.file}::${loc.side}::${loc.line}`;
 
     if (grouped.has(key)) {
       grouped.get(key).body += `\n\n---\n\n${commentText}`;
@@ -306,7 +377,7 @@ export async function createDraftRelease({ owner, repo, tagName, targetCommitish
   };
 }
 
-export function buildReviewBody({ summary, issues, riskScore, shouldReject = true, inlineCount = 0 }) {
+export function buildReviewBody({ summary, issues, riskScore, shouldReject = true, inlineCount = 0, executiveSummary = null }) {
   const effectiveRiskScore = riskScore ?? summary?.riskScore ?? 0;
   const HIGH = issues.filter((i) => i.severity === 'HIGH');
   const MEDIUM = issues.filter((i) => i.severity === 'MEDIUM');
@@ -315,12 +386,15 @@ export function buildReviewBody({ summary, issues, riskScore, shouldReject = tru
   function renderIssues(list) {
     return list
       .map((i) => {
-        const fix = i.suggestion || '';
+        const fix = i.aiFixSuggestion || i.suggestion || '';
         const lineSuffix = i.line ? `:${i.line}` : '';
+        const cweSuffix = i.cwe ? ` (${i.cwe})` : '';
+        const opt = i.aiOptimizationImpact || i.optimizationImpact;
         return (
-          `- **[${i.category}] ${i.type}** in \`${i.file || 'unknown'}${lineSuffix}\`\n` +
+          `- **[${i.category}] ${i.type}**${cweSuffix} in \`${i.file || 'unknown'}${lineSuffix}\`\n` +
           `  > ${i.message}\n` +
-          (fix ? `  > 💡 _${fix}_\n` : '')
+          (fix ? `  > 💡 _${fix}_\n` : '') +
+          (opt ? `  > ⚡ _${opt}_\n` : '')
         );
       })
       .join('\n');
@@ -332,10 +406,20 @@ export function buildReviewBody({ summary, issues, riskScore, shouldReject = tru
     sections.push(`### 🔴 HIGH Severity (${HIGH.length})\n\n${renderIssues(HIGH)}`);
   }
   if (MEDIUM.length) {
-    sections.push(`### 🟡 MEDIUM Severity (${MEDIUM.length})\n\n${renderIssues(MEDIUM)}`);
+    const medBody = renderIssues(MEDIUM);
+    sections.push(
+      MEDIUM.length > 8
+        ? `<details><summary><b>🟡 MEDIUM Severity (${MEDIUM.length})</b> — click to expand</summary>\n\n${medBody}\n</details>`
+        : `### 🟡 MEDIUM Severity (${MEDIUM.length})\n\n${medBody}`
+    );
   }
   if (LOW.length) {
-    sections.push(`### 🔵 LOW Severity (${LOW.length})\n\n${renderIssues(LOW)}`);
+    const lowBody = renderIssues(LOW);
+    sections.push(
+      LOW.length > 5
+        ? `<details><summary><b>🔵 LOW Severity (${LOW.length})</b> — click to expand</summary>\n\n${lowBody}\n</details>`
+        : `### 🔵 LOW Severity (${LOW.length})\n\n${lowBody}`
+    );
   }
 
   const heading = shouldReject
@@ -343,21 +427,43 @@ export function buildReviewBody({ summary, issues, riskScore, shouldReject = tru
     : `## 🤖 AI Code Review — Inline Diff Insights`;
 
   const banner = shouldReject
-    ? `> **Risk Score: ${effectiveRiskScore}** — This PR has been automatically flagged because its risk score exceeds the merge threshold.`
-    : `> **Risk Score: ${effectiveRiskScore}** — ${inlineCount} inline comment(s) posted on the diff snippets below.`;
+    ? `> **Risk Score: ${effectiveRiskScore}** — This PR has been flagged because its risk score or HIGH severity count exceeds the merge threshold.`
+    : `> **Risk Score: ${effectiveRiskScore}** — ${inlineCount} inline comment(s) posted directly on the diff.`;
+
+  const statsTable = [
+    `| Metric | Value |`,
+    `| :--- | :--- |`,
+    `| Risk Score | **${effectiveRiskScore}** |`,
+    `| Findings | **${summary.totalIssues}** (${HIGH.length} High · ${MEDIUM.length} Med · ${LOW.length} Low) |`,
+    `| Files Scanned | **${summary.filesScanned ?? summary.filesAffected.length}**${summary.filesSkipped ? ` (${summary.filesSkipped} skipped)` : ''} |`,
+    `| Inline Comments | **${inlineCount}** |`,
+    ...(summary.durationMs != null ? [`| Analysis Time | **${summary.durationMs} ms** |`] : [])
+  ].join('\n');
+
+  const hotspots = summary.topHotspots?.length
+    ? `\n### 🔥 Top Hotspot Files\n\n` +
+      summary.topHotspots
+        .map((h) => `- \`${h.file}\` — ${h.count} issue(s) (${h.high} High, ${h.medium} Med, ${h.low} Low)`)
+        .join('\n')
+    : '';
+
+  const execBlock = executiveSummary
+    ? `\n### Executive Summary\n\n${executiveSummary.trim()}\n`
+    : '';
 
   return [
     heading,
     ``,
     banner,
-    ``,
-    `**Summary:** ${summary.totalIssues} issue(s) found across ${summary.filesAffected.length} file(s).`,
+    execBlock,
+    statsTable,
+    hotspots,
     ``,
     sections.join('\n\n'),
     ``,
     `---`,
-    `_This review was posted automatically by Forgeflow AI Code Review._`
-  ].join('\n');
+    `_Posted automatically by Forgeflow AI Code Review Engine._`
+  ].filter((part) => part !== undefined).join('\n');
 }
 
 /**

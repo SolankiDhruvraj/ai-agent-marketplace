@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react'
 import {
   ShieldAlert, CheckCircle, RefreshCw, MessageSquare, Play,
-  Send, ExternalLink, Code2, X, GitCompare, Zap, Lock, FileText, Download, FlaskConical, Search
+  Send, ExternalLink, Code2, X, GitCompare, Zap, Lock, FileText, Download, FlaskConical, Search, Plus, Trash2
 } from 'lucide-react'
 
 const DIFF_CATEGORIES = new Set(['CODE_ALIGNMENT', 'SECURITY_DIFF', 'OPTIMIZATION'])
@@ -25,15 +25,21 @@ interface Issue {
   category: string
   type: string
   severity: 'HIGH' | 'MEDIUM' | 'LOW'
+  cwe?: string
   file?: string
   line?: number
   side?: 'LEFT' | 'RIGHT'
   message: string
   codeSnippet?: string
   fixCode?: string
+  optimizationImpact?: string
+  aiExplanation?: string
   aiFixCode?: string
   aiFixSuggestion?: string
+  aiOptimizationImpact?: string
+  aiSecurityNote?: string
   aiSuggestedTests?: string
+  aiEnriched?: boolean
 }
 
 interface PRReview {
@@ -51,7 +57,15 @@ interface PRReview {
     totalIssues: number
     riskScore: number
     severityDistribution: { HIGH: number; MEDIUM: number; LOW: number }
+    categoryDistribution?: Record<string, number>
     filesAffected: string[]
+    topHotspots?: Array<{ file: string; count: number; high: number; medium: number; low: number }>
+    filesScanned?: number
+    filesSkipped?: number
+    astParseCount?: number
+    durationMs?: number
+    aiEnrichedCount?: number
+    executiveSummary?: string | null
   }
   files: Array<{
     filename: string
@@ -89,10 +103,36 @@ function IssueCard({ issue, fixingId, onApplyFix, isDiff = false }: IssueCardPro
           </span>
           <h4 className="pr-issue-message">{issue.message}</h4>
         </div>
-        <span className={`pr-severity-badge ${severityBadgeClass}`}>
-          {issue.severity}
-        </span>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+          {issue.cwe && (
+            <span className="pr-cwe-badge">{issue.cwe}</span>
+          )}
+          <span className={`pr-severity-badge ${severityBadgeClass}`}>
+            {issue.severity}
+          </span>
+        </div>
       </div>
+
+      {issue.aiExplanation && (
+        <p className="pr-issue-explanation">{issue.aiExplanation}</p>
+      )}
+
+      {(issue.aiSecurityNote || issue.aiOptimizationImpact || issue.optimizationImpact) && (
+        <div className="pr-note-row">
+          {issue.aiSecurityNote && (
+            <div className="pr-note-box security">
+              <Lock size={13} strokeWidth={1.5} />
+              <span>{issue.aiSecurityNote}</span>
+            </div>
+          )}
+          {(issue.aiOptimizationImpact || issue.optimizationImpact) && (
+            <div className="pr-note-box optimization">
+              <Zap size={13} strokeWidth={1.5} />
+              <span>{issue.aiOptimizationImpact || issue.optimizationImpact}</span>
+            </div>
+          )}
+        </div>
+      )}
 
       {issue.codeSnippet && (
         isDiff ? (
@@ -154,10 +194,33 @@ function IssueCard({ issue, fixingId, onApplyFix, isDiff = false }: IssueCardPro
   )
 }
 
-export function PrReviewView() {
+interface AutoReviewRule {
+  id: string
+  repository: string
+  eventType: string
+  matchValue: string
+  agentSlug: string
+  enabled: boolean
+  autoRun: boolean
+}
+
+interface PrReviewViewProps {
+  orgId?: string
+}
+
+export function PrReviewView({ orgId = 'demo-org' }: PrReviewViewProps) {
   const [reviews, setReviews] = useState<PRReview[]>([])
   const [selectedReviewId, setSelectedReviewId] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
+
+  // Auto PR Review rules state
+  const [autoRules, setAutoRules] = useState<AutoReviewRule[]>([])
+  const [autoRuleRepo, setAutoRuleRepo] = useState('')
+  const [savingRule, setSavingRule] = useState(false)
+  const [autoPanelOpen, setAutoPanelOpen] = useState(false)
+  const [connectedRepos, setConnectedRepos] = useState<string[]>([])
+
+  const orgHeaders = { 'X-Org-Id': orgId || 'demo-org', 'Content-Type': 'application/json' }
 
   // Trigger form
   const [owner, setOwner] = useState('SolankiDhruvraj')
@@ -170,9 +233,12 @@ export function PrReviewView() {
   const [fixingId, setFixingId] = useState<string | null>(null)
   const [fixSuccess, setFixSuccess] = useState<string | null>(null)
 
-  // Chat Drawer & Report state
+  // Chat Drawer, Report & Filter state
   const [chatOpen, setChatOpen] = useState(false)
   const [reportOpen, setReportOpen] = useState(false)
+  const [severityFilter, setSeverityFilter] = useState<'ALL' | 'HIGH' | 'MEDIUM' | 'LOW'>('ALL')
+  const [categoryFilter, setCategoryFilter] = useState<string>('ALL')
+  const [searchQuery, setSearchQuery] = useState('')
   const [chatInput, setChatInput] = useState('')
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([
     { role: 'assistant', text: 'Ask about this pull request diff, security findings, or suggested fixes.' }
@@ -192,7 +258,11 @@ export function PrReviewView() {
       `- **Risk Score:** ${review.summary?.riskScore ?? 0}`,
       `- **Total Violations:** ${review.issues?.length ?? 0} (HIGH: ${high}, MEDIUM: ${med}, LOW: ${low})`,
       `- **Files Changed:** ${review.files?.length ?? 0}`,
+      review.summary?.filesScanned != null ? `- **Files Scanned:** ${review.summary.filesScanned} (${review.summary.filesSkipped ?? 0} skipped)` : '',
+      review.summary?.durationMs != null ? `- **Analysis Duration:** ${review.summary.durationMs} ms` : '',
+      review.summary?.aiEnrichedCount ? `- **AI Enriched Findings:** ${review.summary.aiEnrichedCount}` : '',
       review.githubReviewUrl ? `- **GitHub Review URL:** ${review.githubReviewUrl}` : '',
+      review.summary?.executiveSummary ? `\n## Executive Summary\n\n${review.summary.executiveSummary}` : '',
       ``,
       `## Files Changed`,
       ...(review.files && review.files.length > 0
@@ -202,9 +272,11 @@ export function PrReviewView() {
       `## Findings`,
       ...(review.issues && review.issues.length > 0
         ? review.issues.flatMap((issue, idx) => [
-            `### ${idx + 1}. [${issue.severity}] ${issue.category} · ${issue.type}`,
+            `### ${idx + 1}. [${issue.severity}] ${issue.category} · ${issue.type}${issue.cwe ? ` (${issue.cwe})` : ''}`,
             issue.file ? `- **Location:** \`${issue.file}${issue.line ? `:${issue.line}` : ''}\`` : '',
             `- **Message:** ${issue.message}`,
+            issue.aiSecurityNote ? `- **Security Note:** ${issue.aiSecurityNote}` : '',
+            (issue.aiOptimizationImpact || issue.optimizationImpact) ? `- **Optimization Impact:** ${issue.aiOptimizationImpact || issue.optimizationImpact}` : '',
             issue.aiFixSuggestion ? `- **AI Fix Suggestion:** ${issue.aiFixSuggestion}` : '',
             ``
           ].filter(Boolean))
@@ -242,9 +314,95 @@ export function PrReviewView() {
     }
   }
 
+  const fetchAutoRules = async () => {
+    try {
+      const [rulesRes, reposRes] = await Promise.all([
+        fetch('/api/github/rules', { headers: orgHeaders }),
+        fetch('/api/github/repos', { headers: orgHeaders })
+      ])
+      if (rulesRes.ok) {
+        const allRules: AutoReviewRule[] = await rulesRes.json()
+        setAutoRules(allRules.filter(r => r.agentSlug === 'pr-review'))
+      }
+      if (reposRes.ok) {
+        const repos: Array<{ fullName: string }> = await reposRes.json()
+        setConnectedRepos(repos.map(r => r.fullName))
+      }
+    } catch {
+      // Non-blocking fallback
+    }
+  }
+
   useEffect(() => {
     fetchReviews()
-  }, [])
+    fetchAutoRules()
+  }, [orgId])
+
+  const handleEnableAutoReview = async (e: React.FormEvent) => {
+    e.preventDefault()
+    const targetRepo = (autoRuleRepo || `${owner.trim()}/${repo.trim()}`).trim()
+    if (!targetRepo) return
+
+    setSavingRule(true)
+    setStatusMessage(null)
+    try {
+      const res = await fetch('/api/github/rules', {
+        method: 'POST',
+        headers: orgHeaders,
+        body: JSON.stringify({
+          repository: targetRepo,
+          eventType: 'pull_request.opened',
+          matchValue: '*',
+          agentSlug: 'pr-review',
+          enabled: true,
+          autoRun: true
+        })
+      })
+      if (res.ok) {
+        const created: AutoReviewRule = await res.json()
+        setAutoRules(prev => [created, ...prev.filter(r => r.id !== created.id)])
+        setAutoRuleRepo('')
+        setStatusMessage({ text: `Automatic PR review enabled for ${targetRepo} (on PR open & update)` })
+      } else {
+        const err = await res.json().catch(() => ({}))
+        setStatusMessage({ text: err.message || err.error || 'Failed to save auto-review rule', isError: true })
+      }
+    } catch (err: any) {
+      setStatusMessage({ text: err.message || 'Network error saving auto-review rule', isError: true })
+    } finally {
+      setSavingRule(false)
+    }
+  }
+
+  const handleToggleAutoRule = async (rule: AutoReviewRule) => {
+    try {
+      const res = await fetch(`/api/github/rules/${rule.id}`, {
+        method: 'PATCH',
+        headers: orgHeaders,
+        body: JSON.stringify({ enabled: !rule.enabled, autoRun: !rule.enabled })
+      })
+      if (res.ok) {
+        const updated: AutoReviewRule = await res.json()
+        setAutoRules(prev => prev.map(r => (r.id === updated.id ? updated : r)))
+      }
+    } catch {
+      // Ignore transient error
+    }
+  }
+
+  const handleDeleteAutoRule = async (ruleId: string) => {
+    try {
+      const res = await fetch(`/api/github/rules/${ruleId}`, {
+        method: 'DELETE',
+        headers: orgHeaders
+      })
+      if (res.ok) {
+        setAutoRules(prev => prev.filter(r => r.id !== ruleId))
+      }
+    } catch {
+      // Ignore transient error
+    }
+  }
 
   // Auto-poll if review is pending
   useEffect(() => {
@@ -365,10 +523,88 @@ export function PrReviewView() {
               Multi-vector static AST analysis with vulnerability remediation and branch commits
             </p>
           </div>
-          <button className="secondary compact" onClick={fetchReviews} disabled={loading}>
-            <RefreshCw size={14} strokeWidth={1.5} className={loading ? 'animate-spin' : ''}/> Sync Audits
-          </button>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            <button
+              className={autoPanelOpen ? 'primary compact' : 'secondary compact'}
+              type="button"
+              onClick={() => setAutoPanelOpen(!autoPanelOpen)}
+            >
+              <Zap size={14} strokeWidth={1.5}/> Auto-Review ({autoRules.filter(r => r.enabled).length})
+            </button>
+            <button className="secondary compact" onClick={fetchReviews} disabled={loading}>
+              <RefreshCw size={14} strokeWidth={1.5} className={loading ? 'animate-spin' : ''}/> Sync Audits
+            </button>
+          </div>
         </div>
+
+        {autoPanelOpen && (
+          <div className="pr-autorule-panel">
+            <div className="pr-autorule-head">
+              <div>
+                <h4>Automatic PR Review Rules</h4>
+                <p>Automatically run PR review when a pull request is opened, reopened, or updated via GitHub webhook.</p>
+              </div>
+            </div>
+
+            <form className="pr-autorule-form" onSubmit={handleEnableAutoReview}>
+              <label className="field">
+                <span className="pr-autorule-label">
+                  Repository (<code>owner/repo</code> or <code>*</code> for all)
+                </span>
+                <input
+                  list="pr-connected-repos"
+                  value={autoRuleRepo}
+                  onChange={e => setAutoRuleRepo(e.target.value)}
+                  placeholder={`${owner.trim() || 'owner'}/${repo.trim() || 'repo'}`}
+                />
+                <datalist id="pr-connected-repos">
+                  <option value="*" />
+                  {connectedRepos.map(fullName => (
+                    <option key={fullName} value={fullName} />
+                  ))}
+                </datalist>
+              </label>
+              <button className="primary compact" type="submit" disabled={savingRule} style={{ height: 40 }}>
+                <Plus size={14} strokeWidth={1.5}/> {savingRule ? 'Saving...' : 'Enable Auto-Review'}
+              </button>
+            </form>
+
+            {autoRules.length === 0 ? (
+              <div className="pr-autorule-empty">
+                No automatic PR review rules configured yet. Add a repository above or use <code>*</code> for all connected repos.
+              </div>
+            ) : (
+              <div className="pr-autorule-list">
+                {autoRules.map(rule => (
+                  <div className="pr-autorule-item" key={rule.id}>
+                    <div style={{ minWidth: 0 }}>
+                      <span className="mono pr-autorule-repo">{rule.repository}</span>
+                      <span className="pr-autorule-meta">on pull request opened / updated</span>
+                    </div>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                      <button
+                        type="button"
+                        className={`pr-filter-pill ${rule.enabled ? 'active' : ''}`}
+                        onClick={() => handleToggleAutoRule(rule)}
+                      >
+                        {rule.enabled ? 'Enabled' : 'Paused'}
+                      </button>
+                      <button
+                        type="button"
+                        className="secondary compact"
+                        style={{ padding: '0 8px', height: 28 }}
+                        onClick={() => handleDeleteAutoRule(rule.id)}
+                        title="Remove auto-review rule"
+                      >
+                        <Trash2 size={13} strokeWidth={1.5} />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
 
         <form className="pr-trigger-form" onSubmit={handleTriggerAudit}>
           <label className="field">
@@ -584,6 +820,76 @@ export function PrReviewView() {
                 </div>
               )}
 
+              {selectedReview.summary?.executiveSummary && (
+                <div className="pr-exec-summary">
+                  <div className="pr-exec-summary-title">Executive Summary</div>
+                  <div className="pr-exec-summary-body">{selectedReview.summary.executiveSummary}</div>
+                </div>
+              )}
+
+              {(selectedReview.summary?.filesScanned != null || selectedReview.summary?.durationMs != null || selectedReview.summary?.aiEnrichedCount != null) && (
+                <div className="pr-metrics-strip">
+                  {selectedReview.summary.filesScanned != null && (
+                    <span className="pr-metric-chip">
+                      Scanned <b>{selectedReview.summary.filesScanned}</b>
+                      {selectedReview.summary.filesSkipped ? ` (${selectedReview.summary.filesSkipped} skipped)` : ''}
+                    </span>
+                  )}
+                  {selectedReview.summary.durationMs != null && (
+                    <span className="pr-metric-chip">
+                      Duration <b>{selectedReview.summary.durationMs} ms</b>
+                    </span>
+                  )}
+                  {selectedReview.summary.aiEnrichedCount != null && selectedReview.summary.aiEnrichedCount > 0 && (
+                    <span className="pr-metric-chip">
+                      AI enriched <b>{selectedReview.summary.aiEnrichedCount}</b>
+                    </span>
+                  )}
+                  {typeof selectedReview.inlineCommentsCount === 'number' && selectedReview.inlineCommentsCount > 0 && (
+                    <span className="pr-metric-chip">
+                      Inline PR comments <b>{selectedReview.inlineCommentsCount}</b>
+                    </span>
+                  )}
+                </div>
+              )}
+
+              {selectedReview.issues.length > 0 && (
+                <div className="pr-filter-bar">
+                  <div className="pr-filter-pills">
+                    {(['ALL', 'HIGH', 'MEDIUM', 'LOW'] as const).map(sev => (
+                      <button
+                        key={sev}
+                        type="button"
+                        className={`pr-filter-pill ${severityFilter === sev ? 'active' : ''}`}
+                        onClick={() => setSeverityFilter(sev)}
+                      >
+                        {sev === 'ALL' ? 'All severities' : sev}
+                      </button>
+                    ))}
+                    <button
+                      type="button"
+                      className={`pr-filter-pill ${categoryFilter === 'SECURITY' ? 'active' : ''}`}
+                      onClick={() => setCategoryFilter(categoryFilter === 'SECURITY' ? 'ALL' : 'SECURITY')}
+                    >
+                      Security
+                    </button>
+                    <button
+                      type="button"
+                      className={`pr-filter-pill ${categoryFilter === 'OPTIMIZATION' ? 'active' : ''}`}
+                      onClick={() => setCategoryFilter(categoryFilter === 'OPTIMIZATION' ? 'ALL' : 'OPTIMIZATION')}
+                    >
+                      Optimization
+                    </button>
+                  </div>
+                  <input
+                    className="pr-filter-search"
+                    placeholder="Filter by file, rule, or CWE..."
+                    value={searchQuery}
+                    onChange={e => setSearchQuery(e.target.value)}
+                  />
+                </div>
+              )}
+
               {/* Detected Issues List */}
               <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
                 {selectedReview.issues.length === 0 ? (
@@ -593,40 +899,66 @@ export function PrReviewView() {
                     <div style={{ fontSize: 13, color: 'var(--ink-secondary)' }}>This pull request passed all safety, bug, performance, and complexity checks</div>
                   </div>
                 ) : (
-                        <>
-                          {/* ── Classical AST Issues ── */}
-                          {selectedReview.issues.filter(i => !DIFF_CATEGORIES.has(i.category)).length > 0 && (
-                            <div>
-                              <div className="pr-issue-group-title">
-                                <Search size={14} strokeWidth={1.5} />
-                                Static AST analysis — {selectedReview.issues.filter(i => !DIFF_CATEGORIES.has(i.category)).length} issue(s)
-                              </div>
-                              <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-                                {selectedReview.issues.filter(i => !DIFF_CATEGORIES.has(i.category)).map(issue => (
-                                  <IssueCard key={issue.id} issue={issue} fixingId={fixingId} onApplyFix={handleApplyFix} />
-                                ))}
-                              </div>
-                            </div>
-                          )}
+                        (() => {
+                          const q = searchQuery.trim().toLowerCase()
+                          const filteredIssues = selectedReview.issues.filter(issue => {
+                            if (severityFilter !== 'ALL' && issue.severity !== severityFilter) return false
+                            if (categoryFilter === 'SECURITY' && issue.category !== 'SECURITY' && issue.category !== 'SECURITY_DIFF') return false
+                            if (categoryFilter === 'OPTIMIZATION' && issue.category !== 'OPTIMIZATION' && issue.category !== 'PERFORMANCE') return false
+                            if (q) {
+                              const haystack = `${issue.file || ''} ${issue.type} ${issue.category} ${issue.cwe || ''} ${issue.message}`.toLowerCase()
+                              if (!haystack.includes(q)) return false
+                            }
+                            return true
+                          })
 
-                          {(['SECURITY_DIFF', 'CODE_ALIGNMENT', 'OPTIMIZATION'] as const).map(cat => {
-                            const catIssues = selectedReview.issues.filter(i => i.category === cat)
-                            if (catIssues.length === 0) return null
-                            const { label } = categoryLabel(cat)
+                          if (filteredIssues.length === 0) {
                             return (
-                              <div key={cat}>
-                                <div className="pr-issue-group-title" style={{ color: 'var(--ink)' }}>
-                                  {categoryIcon(cat)} {label} — {catIssues.length} issue(s)
-                                </div>
-                                <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-                                  {catIssues.map(issue => (
-                                    <IssueCard key={issue.id} issue={issue} fixingId={fixingId} onApplyFix={handleApplyFix} isDiff />
-                                  ))}
-                                </div>
+                              <div className="pr-empty-detail" style={{ padding: '32px 16px' }}>
+                                No findings match the current filters.
                               </div>
                             )
-                          })}
-                        </>
+                          }
+
+                          const astIssues = filteredIssues.filter(i => !DIFF_CATEGORIES.has(i.category))
+
+                          return (
+                            <>
+                              {/* ── Classical AST Issues ── */}
+                              {astIssues.length > 0 && (
+                                <div>
+                                  <div className="pr-issue-group-title">
+                                    <Search size={14} strokeWidth={1.5} />
+                                    Static AST analysis — {astIssues.length} issue(s)
+                                  </div>
+                                  <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+                                    {astIssues.map(issue => (
+                                      <IssueCard key={issue.id} issue={issue} fixingId={fixingId} onApplyFix={handleApplyFix} />
+                                    ))}
+                                  </div>
+                                </div>
+                              )}
+
+                              {(['SECURITY_DIFF', 'CODE_ALIGNMENT', 'OPTIMIZATION'] as const).map(cat => {
+                                const catIssues = filteredIssues.filter(i => i.category === cat)
+                                if (catIssues.length === 0) return null
+                                const { label } = categoryLabel(cat)
+                                return (
+                                  <div key={cat}>
+                                    <div className="pr-issue-group-title" style={{ color: 'var(--ink)' }}>
+                                      {categoryIcon(cat)} {label} — {catIssues.length} issue(s)
+                                    </div>
+                                    <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+                                      {catIssues.map(issue => (
+                                        <IssueCard key={issue.id} issue={issue} fixingId={fixingId} onApplyFix={handleApplyFix} isDiff />
+                                      ))}
+                                    </div>
+                                  </div>
+                                )
+                              })}
+                            </>
+                          )
+                        })()
                 )}
               </div>
             </div>

@@ -1,5 +1,3 @@
-version: "3.9"
-
 services:
 
   # ── MongoDB ─────────────────────────────────────────────
@@ -74,8 +72,58 @@ services:
     volumes:
       - redis_data:/data
 
+  # ── ClickHouse (OLAP Analytics: PR Findings & LLM Spend Ledger) ──
+  clickhouse:
+    image: clickhouse/clickhouse-server:24.8-alpine
+    container_name: forgeflow-clickhouse
+    restart: unless-stopped
+    ports:
+      - "8123:8123"
+      - "9000:9000"
+    environment:
+      CLICKHOUSE_DB: forgeflow
+      CLICKHOUSE_USER: default
+      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: "1"
+    volumes:
+      - clickhouse_data:/var/lib/clickhouse
+      - ./infra/clickhouse/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:8123/ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ── Redpanda (Lightweight Kafka-compatible Event Bus, no ZooKeeper) ──
+  redpanda:
+    image: redpandadata/redpanda:v24.2.12
+    container_name: forgeflow-redpanda
+    restart: unless-stopped
+    command:
+      - redpanda
+      - start
+      - --overprovisioned
+      - --smp=1
+      - --memory=512M
+      - --reserve-memory=0M
+      - --node-id=0
+      - --check=false
+      - --kafka-addr=internal://0.0.0.0:29092,external://0.0.0.0:9092
+      - --advertise-kafka-addr=internal://redpanda:29092,external://localhost:9092
+    ports:
+      - "9092:9092"
+      - "29092:29092"
+    volumes:
+      - redpanda_data:/var/lib/redpanda/data
+    healthcheck:
+      test: ["CMD-SHELL", "rpk cluster health | grep -E 'Healthy:.+true' || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
 volumes:
   mongo_data:
   prometheus_data:
   grafana_data:
   redis_data:
+  clickhouse_data:
+  redpanda_data:

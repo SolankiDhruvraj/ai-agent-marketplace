@@ -1,6 +1,6 @@
 import { getPullRequestFiles, postPullRequestReview, buildReviewBody, buildInlineReviewComments } from './github-service.js';
 import { runAllAnalyses } from './analysis-engine.js';
-import { enrichIssuesWithAI } from './ai-service.js';
+import { enrichIssuesWithAI, generatePrExecutiveSummary } from './ai-service.js';
 
 const RISK_SCORE_THRESHOLD = parseInt(process.env.AUTO_REJECT_RISK_SCORE || '15', 10);
 const HIGH_ISSUES_THRESHOLD = parseInt(process.env.AUTO_REJECT_HIGH_ISSUES || '3', 10);
@@ -71,19 +71,43 @@ export async function processReview({ owner, repo, pullNumber, startedAt }) {
     analysisResult = runAllAnalyses(files);
 
     let issuesWithAI = analysisResult.issues;
-    try {
-      issuesWithAI = await enrichIssuesWithAI({
-        owner,
-        repo,
-        number: pullNumber,
-        files,
-        issues: analysisResult.issues
-      });
-    } catch (err) {
-      console.error(`[Processor] AI enrichment failed for PR #${pullNumber}:`, err.message);
+    let executiveSummary = null;
+    if (analysisResult.issues.length > 0) {
+      const [enrichResult, summaryResult] = await Promise.allSettled([
+        enrichIssuesWithAI({
+          owner,
+          repo,
+          number: pullNumber,
+          files,
+          issues: analysisResult.issues
+        }),
+        generatePrExecutiveSummary({
+          owner,
+          repo,
+          number: pullNumber,
+          files,
+          issues: analysisResult.issues,
+          summary: analysisResult.summary
+        })
+      ]);
+
+      if (enrichResult.status === 'fulfilled' && Array.isArray(enrichResult.value)) {
+        issuesWithAI = enrichResult.value;
+      } else if (enrichResult.status === 'rejected') {
+        console.error(`[Processor] AI enrichment failed for PR #${pullNumber}:`, enrichResult.reason?.message);
+      }
+
+      if (summaryResult.status === 'fulfilled' && summaryResult.value) {
+        executiveSummary = summaryResult.value;
+      }
     }
 
-    const { summary } = analysisResult;
+    const aiEnrichedCount = issuesWithAI.filter((i) => i.aiEnriched).length;
+    const summary = {
+      ...analysisResult.summary,
+      aiEnrichedCount,
+      executiveSummary
+    };
     const shouldReject =
       summary.riskScore >= RISK_SCORE_THRESHOLD ||
       summary.severityDistribution.HIGH >= HIGH_ISSUES_THRESHOLD;
@@ -102,7 +126,8 @@ export async function processReview({ owner, repo, pullNumber, startedAt }) {
           issues: issuesWithAI,
           riskScore: summary.riskScore,
           shouldReject,
-          inlineCount: inlineComments.length
+          inlineCount: inlineComments.length,
+          executiveSummary
         });
         const reviewResponse = await postPullRequestReview({
           owner,

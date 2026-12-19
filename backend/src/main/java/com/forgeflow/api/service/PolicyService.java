@@ -1,7 +1,9 @@
 package com.forgeflow.api.service;
 
+import com.forgeflow.api.marketplace.AgentMarketplaceService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 import java.util.List;
@@ -9,8 +11,8 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * Phase 3 Policy Service: Evaluates tool call permissions, network access,
- * and branch push safety before any agent action executes.
+ * Policy Service: Evaluates tool call permissions, network access,
+         * and branch push safety before any agent action executes.
  */
 @Service
 public class PolicyService {
@@ -24,12 +26,22 @@ public class PolicyService {
                     "lint_code", "open_pull_request", "recall_memory"
             ),
             "dependency-remediation", Set.of(
-                    "scan_cve", "check_semver", "modify_manifest", "run_test",
-                    "open_pull_request", "recall_memory"
+                    "scan_cve", "scan_dependencies", "check_semver",
+                    "modify_manifest", "upgrade_dependency", "migrate_code",
+                    "search_code", "read_lines", "apply_patch",
+                    "run_test", "open_pull_request", "recall_memory"
             ),
             "test-repair", Set.of(
                     "diagnose_flakiness", "sync_mocks", "read_lines", "apply_patch",
                     "run_test", "open_pull_request", "recall_memory"
+            ),
+            "feature-builder", Set.of(
+                    "inspect_conventions", "search_code", "read_lines", "create_file",
+                    "apply_patch", "run_test", "check_linter", "open_pull_request", "recall_memory"
+            ),
+            "api-tester", Set.of(
+                    "discover_api_endpoints", "inspect_conventions", "search_code", "read_lines",
+                    "create_file", "apply_patch", "run_test", "open_pull_request", "recall_memory"
             )
     );
 
@@ -38,8 +50,26 @@ public class PolicyService {
             "main", "master", "release", "production", "prod", "develop"
     );
 
+    private AgentMarketplaceService marketplaceService;
+
+    @Autowired(required = false)
+    public void setMarketplaceService(AgentMarketplaceService marketplaceService) {
+        this.marketplaceService = marketplaceService;
+    }
+
     public PolicyDecision evaluateToolCall(String agentSlug, String toolName, Map<String, Object> params) {
-        Set<String> allowed = ALLOWED_CAPABILITIES.getOrDefault(agentSlug, Set.of());
+        // Dynamic lookup from MongoDB agent_versions (intersected with platform safety ceiling)
+        Set<String> allowed = Set.of();
+        if (marketplaceService != null) {
+            try {
+                allowed = marketplaceService.getAllowedToolsForAgent(agentSlug);
+            } catch (Exception ignored) {
+                // Fall back to static defaults below
+            }
+        }
+        if (allowed.isEmpty()) {
+            allowed = ALLOWED_CAPABILITIES.getOrDefault(agentSlug, Set.of());
+        }
 
         // 1. Tool capability whitelist check
         if (!allowed.contains(toolName)) {

@@ -43,6 +43,20 @@ forgeflow:
     port: ${REDIS_PORT:6379}
     password: ${REDIS_PASSWORD:}
     queue-key: ${REDIS_QUEUE_KEY:forgeflow:runs:queue}
+  kafka:
+    enabled: ${FORGEFLOW_KAFKA_ENABLED:false}
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
+    consumer-group: ${KAFKA_CONSUMER_GROUP:forgeflow-api}
+  clickhouse:
+    enabled: ${CLICKHOUSE_ENABLED:true}
+    url: ${CLICKHOUSE_URL:http://localhost:8123}
+    user: ${CLICKHOUSE_USER:default}
+    password: ${CLICKHOUSE_PASSWORD:}
+  rate-limit:
+    enabled: ${RATE_LIMIT_ENABLED:true}
+    default-per-minute: ${RATE_LIMIT_DEFAULT_PER_MIN:120}
+    auth-per-minute: ${RATE_LIMIT_AUTH_PER_MIN:20}
+    heavy-per-minute: ${RATE_LIMIT_HEAVY_PER_MIN:30}
   worker:
     auto-spawn: ${FORGEFLOW_WORKER_AUTO_SPAWN:true}
     dir: ${FORGEFLOW_WORKER_DIR:../worker-node}

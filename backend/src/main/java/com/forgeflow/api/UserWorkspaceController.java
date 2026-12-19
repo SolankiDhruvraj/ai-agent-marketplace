@@ -16,6 +16,7 @@ import org.springframework.web.bind.annotation.*;
 
 import java.net.URI;
 import java.util.List;
+import java.util.Map;
 
 /**
  * User Workspace & Dashboard API (Requires authentication/entitlement).
@@ -106,6 +107,22 @@ public class UserWorkspaceController {
     @GetMapping("/runs")
     public List<AgentRunDocument> getMyRuns(@RequestHeader(value = "X-Org-Id", defaultValue = "demo-org") String orgId) {
         return runService.listRuns(orgId);
+    }
+
+    /** Get customer's private runs paginated for infinite scroll */
+    @GetMapping("/runs/paged")
+    public Map<String, Object> getMyRunsPaged(
+            @RequestHeader(value = "X-Org-Id", defaultValue = "demo-org") String orgId,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "15") int size) {
+        var result = runService.listRunsPage(orgId, page, size);
+        return Map.of(
+                "items", result.getContent(),
+                "page", result.getNumber(),
+                "size", result.getSize(),
+                "totalElements", result.getTotalElements(),
+                "hasNext", result.hasNext()
+        );
     }
 
     /** Queue a new run - MUST have purchased the agent first! */

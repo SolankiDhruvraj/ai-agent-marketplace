@@ -1,5 +1,7 @@
 package com.forgeflow.api.prreview;
 
+import com.forgeflow.api.analytics.ClickHouseTelemetryService;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -22,6 +24,7 @@ public class PullRequestReviewController {
 
     private final PullRequestReviewRepository repository;
     private final WebClient webClient;
+    private ClickHouseTelemetryService clickHouseTelemetry;
 
     @Value("${PR_WORKER_URL:http://localhost:4005}")
     private String workerUrl;
@@ -29,6 +32,11 @@ public class PullRequestReviewController {
     public PullRequestReviewController(PullRequestReviewRepository repository) {
         this.repository = repository;
         this.webClient = WebClient.builder().build();
+    }
+
+    @Autowired(required = false)
+    public void setClickHouseTelemetry(ClickHouseTelemetryService clickHouseTelemetry) {
+        this.clickHouseTelemetry = clickHouseTelemetry;
     }
 
     /**
@@ -104,9 +112,18 @@ public class PullRequestReviewController {
      * Sync review directly from worker into MongoDB
      */
     @PostMapping("/sync")
-    public ResponseEntity<PullRequestReviewDocument> syncReview(@RequestBody PullRequestReviewDocument doc) {
+    public ResponseEntity<PullRequestReviewDocument> syncReview(
+            @RequestHeader(value = "X-Org-Id", required = false) String orgId,
+            @RequestBody PullRequestReviewDocument doc) {
         doc.setUpdatedAt(java.time.Instant.now());
         PullRequestReviewDocument saved = repository.save(doc);
+
+        if (clickHouseTelemetry != null
+                && saved.getStatus() != null
+                && ("COMPLETED".equalsIgnoreCase(saved.getStatus()) || "REJECTED".equalsIgnoreCase(saved.getStatus()))) {
+            clickHouseTelemetry.recordPrReviewFindings(orgId, saved);
+        }
+
         return ResponseEntity.ok(saved);
     }
 }

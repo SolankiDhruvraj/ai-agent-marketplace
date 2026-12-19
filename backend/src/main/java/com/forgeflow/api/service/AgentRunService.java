@@ -9,6 +9,8 @@ import com.forgeflow.api.repository.AuditEventRepository;
 import com.forgeflow.api.repository.UserAccountRepository;
 import com.forgeflow.api.repository.WorkerNodeRepository;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
 
 import java.util.List;
@@ -16,8 +18,9 @@ import java.util.Map;
 import java.util.Optional;
 
 /**
- * Phase 3 Core Business Logic:
- * - State machine orchestration (QUEUED -> RUNNING -> INVESTIGATING -> PATCHING -> VERIFYING -> AWAITING_REVIEW)
+ * Core Business Logic:
+ * - State machine orchestration (QUEUED -> RUNNING -> INVESTIGATING -> PATCHING
+ * -> VERIFYING -> AWAITING_REVIEW)
  * - Atomic budget reservation & denial before worker execution
  * - Policy governance gating before tools execute
  */
@@ -33,6 +36,12 @@ public class AgentRunService {
     private final RunQueueService runQueueService;
     private final UserAccountRepository userAccountRepository;
     private final EntitlementService entitlementService;
+    private com.forgeflow.api.analytics.ClickHouseTelemetryService clickHouseTelemetry;
+
+    @Autowired(required = false)
+    public void setClickHouseTelemetry(com.forgeflow.api.analytics.ClickHouseTelemetryService clickHouseTelemetry) {
+        this.clickHouseTelemetry = clickHouseTelemetry;
+    }
 
     private static final double DEFAULT_RUN_MAX_SPEND = 500.0; // ₹500 budget cap per run
 
@@ -88,6 +97,13 @@ public class AgentRunService {
         return runRepository.findByOrganizationIdOrderByCreatedAtDesc(organizationId);
     }
 
+    public Page<AgentRunDocument> listRunsPage(String organizationId, int page, int size) {
+        int safePage = Math.max(0, page);
+        int safeSize = Math.min(100, Math.max(1, size));
+        return runRepository.findByOrganizationIdOrderByCreatedAtDesc(
+                organizationId, PageRequest.of(safePage, safeSize));
+    }
+
     public Optional<AgentRunDocument> findRun(String runId) {
         return runRepository.findById(runId);
     }
@@ -118,7 +134,7 @@ public class AgentRunService {
         return active;
     }
 
-    // ── Distributed Worker Orchestration with Phase 3 State Machine ───────────
+    // ── Distributed Worker Orchestration with State Machine ───────────
 
     public com.forgeflow.api.model.WorkerNodeDocument registerOrHeartbeatWorker(
             String workerId, String hostname, String ipAddress, List<String> skills) {
@@ -260,6 +276,23 @@ public class AgentRunService {
 
         audit(run.getOrganizationId(), workerId, success ? "run.completed" : "run.failed", runId,
                 Map.of("inputTokens", inputTokens, "outputTokens", outputTokens, "actualSpendInr", finalCost));
+
+        if (clickHouseTelemetry != null) {
+            clickHouseTelemetry.recordLlmUsage(
+                    run.getOrganizationId(),
+                    run.getAgentSlug(),
+                    runId,
+                    run.getRepository(),
+                    "gemini",
+                    "gemini-flash-lite-latest",
+                    inputTokens,
+                    outputTokens,
+                    finalCost,
+                    executionTimeMs,
+                    success,
+                    "worker"
+            );
+        }
 
         return saved;
     }

@@ -1,0 +1,203 @@
+# Isolated & hardened per-agent containers so every built-in specialist runs
+# with its own capabilities, read-only root filesystem, dropped Linux caps,
+# tmpfs workspace, and warm Maven/npm caches.
+# Usage: docker compose -f docker-compose.yml -f docker-compose.agents.yml up -d
+
+services:
+  agent-bug-fix:
+    build:
+      context: ./worker-node
+      dockerfile: Dockerfile.agent
+      args:
+        AGENT_SLUG: bug-fix
+    image: forgeflow/agent-bug-fix:2.0.0
+    container_name: forgeflow-agent-bug-fix
+    restart: unless-stopped
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    tmpfs:
+      - /tmp:size=512M
+      - /workspace:size=2G
+    environment:
+      WORKER_ID: agent-bug-fix-container
+      WORKER_SKILLS: bug-fix
+      CONTROL_PLANE_URL: http://host.docker.internal:8080
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      GITHUB_APP_ID: ${GITHUB_APP_ID:-}
+      GITHUB_APP_PRIVATE_KEY_PATH: ${GITHUB_APP_PRIVATE_KEY_PATH:-}
+    volumes:
+      - maven_m2_cache:/home/agentuser/.m2
+      - npm_cache:/home/agentuser/.npm
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 1G
+
+  agent-dependency-remediation:
+    build:
+      context: ./worker-node
+      dockerfile: Dockerfile.agent
+      args:
+        AGENT_SLUG: dependency-remediation
+    image: forgeflow/agent-dependency-remediation:3.0.0
+    container_name: forgeflow-agent-dep-patcher
+    restart: unless-stopped
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    tmpfs:
+      - /tmp:size=512M
+      - /workspace:size=2G
+    environment:
+      WORKER_ID: agent-dep-patcher-container
+      WORKER_SKILLS: dependency-remediation
+      CONTROL_PLANE_URL: http://host.docker.internal:8080
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      GITHUB_APP_ID: ${GITHUB_APP_ID:-}
+      GITHUB_APP_PRIVATE_KEY_PATH: ${GITHUB_APP_PRIVATE_KEY_PATH:-}
+    volumes:
+      - maven_m2_cache:/home/agentuser/.m2
+      - npm_cache:/home/agentuser/.npm
+    deploy:
+      resources:
+        limits:
+          cpus: "1.5"
+          memory: 1536M
+
+  agent-test-repair:
+    build:
+      context: ./worker-node
+      dockerfile: Dockerfile.agent
+      args:
+        AGENT_SLUG: test-repair
+    image: forgeflow/agent-test-repair:2.0.0
+    container_name: forgeflow-agent-test-repair
+    restart: unless-stopped
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    tmpfs:
+      - /tmp:size=512M
+      - /workspace:size=2G
+    environment:
+      WORKER_ID: agent-test-repair-container
+      WORKER_SKILLS: test-repair
+      CONTROL_PLANE_URL: http://host.docker.internal:8080
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      GITHUB_APP_ID: ${GITHUB_APP_ID:-}
+      GITHUB_APP_PRIVATE_KEY_PATH: ${GITHUB_APP_PRIVATE_KEY_PATH:-}
+    volumes:
+      - maven_m2_cache:/home/agentuser/.m2
+      - npm_cache:/home/agentuser/.npm
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 1G
+
+  agent-feature-builder:
+    build:
+      context: ./worker-node
+      dockerfile: Dockerfile.agent
+      args:
+        AGENT_SLUG: feature-builder
+    image: forgeflow/agent-feature-builder:1.0.0
+    container_name: forgeflow-agent-feature-builder
+    restart: unless-stopped
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    tmpfs:
+      - /tmp:size=512M
+      - /workspace:size=2G
+    environment:
+      WORKER_ID: agent-feature-builder-container
+      WORKER_SKILLS: feature-builder
+      CONTROL_PLANE_URL: http://host.docker.internal:8080
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      GITHUB_APP_ID: ${GITHUB_APP_ID:-}
+      GITHUB_APP_PRIVATE_KEY_PATH: ${GITHUB_APP_PRIVATE_KEY_PATH:-}
+    volumes:
+      - maven_m2_cache:/home/agentuser/.m2
+      - npm_cache:/home/agentuser/.npm
+    deploy:
+      resources:
+        limits:
+          cpus: "1.5"
+          memory: 1536M
+
+  agent-api-tester:
+    build:
+      context: ./worker-node
+      dockerfile: Dockerfile.agent
+      args:
+        AGENT_SLUG: api-tester
+    image: forgeflow/agent-api-tester:1.0.0
+    container_name: forgeflow-agent-api-tester
+    restart: unless-stopped
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    tmpfs:
+      - /tmp:size=512M
+      - /workspace:size=2G
+    environment:
+      WORKER_ID: agent-api-tester-container
+      WORKER_SKILLS: api-tester
+      CONTROL_PLANE_URL: http://host.docker.internal:8080
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      GITHUB_APP_ID: ${GITHUB_APP_ID:-}
+      GITHUB_APP_PRIVATE_KEY_PATH: ${GITHUB_APP_PRIVATE_KEY_PATH:-}
+    volumes:
+      - maven_m2_cache:/home/agentuser/.m2
+      - npm_cache:/home/agentuser/.npm
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 1G
+
+  agent-pr-review:
+    build:
+      context: ./worker-node
+      dockerfile: Dockerfile.pr-review
+    image: forgeflow/agent-pr-review:2.1.0
+    container_name: forgeflow-agent-pr-review
+    restart: unless-stopped
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    tmpfs:
+      - /tmp:size=256M
+    ports:
+      - "4005:4005"
+    environment:
+      BACKEND_URL: http://host.docker.internal:8080
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      GITHUB_APP_ID: ${GITHUB_APP_ID:-}
+      GITHUB_APP_PRIVATE_KEY_PATH: ${GITHUB_APP_PRIVATE_KEY_PATH:-}
+    volumes:
+      - npm_cache:/root/.npm
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 1G
+
+volumes:
+  maven_m2_cache:
+  npm_cache:

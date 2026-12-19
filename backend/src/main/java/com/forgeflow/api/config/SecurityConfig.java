@@ -15,7 +15,7 @@ import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
 import java.util.List;
 
 /**
- * Phase 2 Security:
+ * Security:
  * - Public: /api/marketplace/**, /api/auth/**, /api/webhooks/**, /actuator/**
  * - Authenticated: /api/user/**, /api/worker/**
  */
@@ -68,6 +68,7 @@ public class SecurityConfig {
                         "/api/orchestration/**",
                         "/api/stream/**",
                         "/api/pr-reviews/**",
+                        "/api/analytics/**",
                         "/api/github/**",
                         "/actuator/**"
                 ).permitAll()

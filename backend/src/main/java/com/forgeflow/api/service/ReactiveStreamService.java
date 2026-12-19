@@ -1,8 +1,10 @@
 package com.forgeflow.api.service;
 
+import com.forgeflow.api.kafka.KafkaEventPublisher;
 import com.forgeflow.api.model.AgentRunDocument;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.codec.ServerSentEvent;
 import org.springframework.stereotype.Service;
 import reactor.core.publisher.Flux;
@@ -41,10 +43,28 @@ public class ReactiveStreamService {
     private final Map<String, List<RunStreamEvent>> runStepHistory =
             new ConcurrentHashMap<>();
 
+    private KafkaEventPublisher kafkaPublisher;
+
+    @Autowired(required = false)
+    public void setKafkaPublisher(KafkaEventPublisher kafkaPublisher) {
+        this.kafkaPublisher = kafkaPublisher;
+    }
+
     /**
-     * Publishes an agent run update reactively.
+     * Publishes an agent run update reactively (via Kafka for multi-replica fan-out when enabled).
      */
     public void publishRunUpdate(AgentRunDocument run) {
+        if (run == null) return;
+        if (kafkaPublisher != null && kafkaPublisher.publishAgentRunUpdate(run)) {
+            return;
+        }
+        publishRunUpdateLocal(run);
+    }
+
+    /**
+     * Local-only emit used by KafkaEventConsumers to avoid republish loops.
+     */
+    public void publishRunUpdateLocal(AgentRunDocument run) {
         if (run == null) return;
         globalRunSink.tryEmitNext(run);
 
@@ -66,7 +86,18 @@ public class ReactiveStreamService {
                 details,
                 System.currentTimeMillis()
         );
-        List<RunStreamEvent> history = runStepHistory.computeIfAbsent(runId,
+        if (kafkaPublisher != null && kafkaPublisher.publishAgentRunStep(event)) {
+            return;
+        }
+        publishStepEventLocal(event);
+    }
+
+    /**
+     * Local-only emit used by KafkaEventConsumers to avoid republish loops.
+     */
+    public void publishStepEventLocal(RunStreamEvent event) {
+        if (event == null || event.runId() == null) return;
+        List<RunStreamEvent> history = runStepHistory.computeIfAbsent(event.runId(),
                 id -> Collections.synchronizedList(new ArrayList<>()));
         synchronized (history) {
             if (history.size() >= 200) {
@@ -74,7 +105,7 @@ public class ReactiveStreamService {
             }
             history.add(event);
         }
-        runStepSinks.computeIfAbsent(runId,
+        runStepSinks.computeIfAbsent(event.runId(),
                 id -> Sinks.many().multicast().onBackpressureBuffer())
                 .tryEmitNext(event);
     }

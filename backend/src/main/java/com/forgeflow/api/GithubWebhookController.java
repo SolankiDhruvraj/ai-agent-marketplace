@@ -1,7 +1,9 @@
 package com.forgeflow.api;
 
+import com.forgeflow.api.kafka.KafkaEventPublisher;
 import com.forgeflow.api.model.WebhookInboxDocument;
 import com.forgeflow.api.service.GithubWebhookService;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
@@ -19,9 +21,15 @@ import java.util.Map;
 public class GithubWebhookController {
 
     private final GithubWebhookService githubWebhookService;
+    private KafkaEventPublisher kafkaPublisher;
 
     public GithubWebhookController(GithubWebhookService githubWebhookService) {
         this.githubWebhookService = githubWebhookService;
+    }
+
+    @Autowired(required = false)
+    public void setKafkaPublisher(KafkaEventPublisher kafkaPublisher) {
+        this.kafkaPublisher = kafkaPublisher;
     }
 
     @PostMapping("/github")
@@ -37,8 +45,17 @@ public class GithubWebhookController {
                     .body(Map.of("error", "Invalid or missing X-Hub-Signature-256 signature"));
         }
 
-        // 2. Process idempotently
+        // 2. Durable async path via Kafka/Redpanda when enabled
         String rawJson = new String(rawPayloadBytes, StandardCharsets.UTF_8);
+        if (kafkaPublisher != null && kafkaPublisher.publishGithubWebhook(deliveryId, eventType, rawJson)) {
+            return ResponseEntity.status(HttpStatus.ACCEPTED).body(Map.of(
+                    "success", true,
+                    "message", "Webhook queued on github.webhooks.received",
+                    "deliveryId", deliveryId != null ? deliveryId : ""
+            ));
+        }
+
+        // 3. Fallback: synchronous idempotent processing
         GithubWebhookService.WebhookResult result = githubWebhookService.processWebhook(deliveryId, eventType, rawJson);
 
         if (!result.success()) {

@@ -1,6 +1,8 @@
 package com.forgeflow.api.repository;
 
 import com.forgeflow.api.model.AgentRunDocument;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
 import org.springframework.data.mongodb.repository.MongoRepository;
 import org.springframework.stereotype.Repository;
 
@@ -11,6 +13,9 @@ public interface AgentRunRepository extends MongoRepository<AgentRunDocument, St
 
     /** All runs for a given organisation, newest first. */
     List<AgentRunDocument> findByOrganizationIdOrderByCreatedAtDesc(String organizationId);
+
+    /** Paginated runs for a given organisation, newest first. */
+    Page<AgentRunDocument> findByOrganizationIdOrderByCreatedAtDesc(String organizationId, Pageable pageable);
 
     /** Runs in a specific status for a given org. */
     List<AgentRunDocument> findByOrganizationIdAndStatus(

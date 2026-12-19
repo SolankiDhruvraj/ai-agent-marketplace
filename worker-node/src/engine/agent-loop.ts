@@ -1,7 +1,127 @@
 import * as path from 'path';
 import * as os from 'os';
 import * as fs from 'fs';
-import { LLMClient } from './llm-client.js';
+import { LLMClient, ToolDefinition, ChatMessage } from './llm-client.js';
+
+const AGENT_TOOLS: ToolDefinition[] = [
+  {
+    type: 'function',
+    function: {
+      name: 'search_code',
+      description: 'Search workspace source files for a symbol, import, or text pattern.',
+      parameters: { type: 'object', properties: { query: { type: 'string' } }, required: ['query'] }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'read_lines',
+      description: 'Read a line slice from a file (file:start:end).',
+      parameters: {
+        type: 'object',
+        properties: { file: { type: 'string' }, start: { type: 'number' }, end: { type: 'number' } },
+        required: ['file']
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'discover_api_endpoints',
+      description: 'Discover all Spring Boot and Express API endpoints with a full unit & integration test scenario matrix.',
+      parameters: { type: 'object', properties: {} }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'inspect_conventions',
+      description: 'Inspect repository conventions, reusable UI components, CSS variables, backend layers, and code style.',
+      parameters: { type: 'object', properties: {} }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'create_file',
+      description: 'Create a new source or test file inside the workspace matching repository conventions.',
+      parameters: {
+        type: 'object',
+        properties: { file: { type: 'string' }, content: { type: 'string' } },
+        required: ['file', 'content']
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'apply_patch',
+      description: 'Apply an exact SEARCH/REPLACE patch to a workspace file.',
+      parameters: {
+        type: 'object',
+        properties: { file: { type: 'string' }, search: { type: 'string' }, replace: { type: 'string' } },
+        required: ['file', 'search', 'replace']
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'scan_dependencies',
+      description: 'Scan all pom.xml and package.json manifests for CVEs and safe upgrades.',
+      parameters: { type: 'object', properties: {} }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'upgrade_dependency',
+      description: 'Upgrade a package version in package.json or pom.xml and return breaking-change notes.',
+      parameters: {
+        type: 'object',
+        properties: {
+          ecosystem: { type: 'string', enum: ['npm', 'maven'] },
+          file: { type: 'string' },
+          package: { type: 'string' },
+          version: { type: 'string' }
+        },
+        required: ['ecosystem', 'file', 'package', 'version']
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'migrate_code',
+      description: 'Apply deterministic breaking-change code migrations (e.g. javax.* -> jakarta.*).',
+      parameters: { type: 'object', properties: { mode: { type: 'string', enum: ['jakarta', 'all'] } } }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'run_test',
+      description: 'Execute a build or test command in the workspace.',
+      parameters: { type: 'object', properties: { command: { type: 'string' } }, required: ['command'] }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'open_pull_request',
+      description: 'Run verification, critic, and linter gates, then commit and open a pull request.',
+      parameters: { type: 'object', properties: { title: { type: 'string' } } }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'finish',
+      description: 'Conclude the run when complete or unrecoverable.',
+      parameters: { type: 'object', properties: { summary: { type: 'string' } } }
+    }
+  }
+];
 import { CacheAlignedPromptBuilder } from './prompt-hierarchy.js';
 import { ASTGraphSlicer } from './ast-slicer.js';
 import { FaultLocalizer } from './fault-localizer.js';
@@ -13,6 +133,8 @@ import { GitTool } from '../tools/git-tool.js';
 import { TestTool } from '../tools/test-tool.js';
 import { FlakinessTool } from '../tools/flakiness-tool.js';
 import { DependencyTool } from '../tools/dependency-tool.js';
+import { ConventionsTool } from '../tools/conventions-tool.js';
+import { ApiDiscoveryTool } from '../tools/api-discovery-tool.js';
 import { LinterTool } from '../tools/linter-tool.js';
 import { GitHubAppService } from '../tools/github-app-service.js';
 import { config } from '../config.js';
@@ -53,6 +175,8 @@ export class AgentExecutionLoop {
   private testTool: TestTool;
   private flakinessTool: FlakinessTool;
   private dependencyTool: DependencyTool;
+  private conventionsTool: ConventionsTool;
+  private apiDiscoveryTool: ApiDiscoveryTool;
   private memoryEngine = new MemoryEngine();
   private ghService = new GitHubAppService();
   private checkpointHash: string | null = null;
@@ -69,6 +193,8 @@ export class AgentExecutionLoop {
     this.testTool = new TestTool(this.workspaceDir);
     this.flakinessTool = new FlakinessTool(this.workspaceDir);
     this.dependencyTool = new DependencyTool(this.workspaceDir);
+    this.conventionsTool = new ConventionsTool(this.workspaceDir);
+    this.apiDiscoveryTool = new ApiDiscoveryTool(this.workspaceDir);
   }
 
   async run(): Promise<AgentRunResult> {
@@ -128,23 +254,113 @@ export class AgentExecutionLoop {
     const branchName = this.gitTool.prepareBranch(this.task.id);
     this.checkpointHash = this.gitTool.saveCheckpoint();
 
-    // 6. Load Skill Manifest
+    // 6. Load Skill Manifest dynamically from Marketplace API (fallback to local JSON)
     const skillPath = path.join(__dirname, '..', 'skills', `${this.task.agentSlug}.json`);
     let skillManifest: any = {
       systemPrompt: 'You are an autonomous senior AI software engineer. Investigate the codebase, apply surgical SEARCH/REPLACE diff patches, verify with tests, and open a pull request.',
-      maxIterations: config.limits.maxIterations
+      maxIterations: config.limits.maxIterations,
+      executionMode: 'DECLARATIVE'
     };
 
     if (fs.existsSync(skillPath)) {
       try {
-        skillManifest = JSON.parse(fs.readFileSync(skillPath, 'utf8'));
+        skillManifest = { ...skillManifest, ...JSON.parse(fs.readFileSync(skillPath, 'utf8')) };
+      } catch {}
+    }
+
+    try {
+      const manifestResp = await fetch(
+        `${config.controlPlaneUrl}/api/marketplace/agents/${encodeURIComponent(this.task.agentSlug)}/manifest`,
+        { signal: AbortSignal.timeout(4000) }
+      );
+      if (manifestResp.ok) {
+        const remote = await manifestResp.json() as any;
+        if (remote?.systemPrompt) {
+          skillManifest = { ...skillManifest, ...remote };
+          await this.onProgress(`Loaded manifest v${remote.version || '1.0.0'} [${remote.executionMode || 'DECLARATIVE'}] from Marketplace`);
+        }
+      }
+    } catch {
+      // Non-blocking fallback to local skill file
+    }
+
+    // 6b. Support BYO-Webhook external agents (Phase 3)
+    if (skillManifest.executionMode === 'WEBHOOK' && skillManifest.webhookUrl) {
+      await this.onProgress(`Dispatching run to external webhook agent: ${skillManifest.webhookUrl}`);
+      try {
+        const whResp = await fetch(skillManifest.webhookUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            runId: this.task.id,
+            agentSlug: this.task.agentSlug,
+            repository: this.task.repository,
+            issueNumber: this.task.issueNumber,
+            issueTitle: this.task.issueTitle
+          }),
+          signal: AbortSignal.timeout(120000)
+        });
+        const whData = await whResp.json().catch(() => ({})) as any;
+        return {
+          success: whResp.ok && whData.success !== false,
+          diffSummary: whData.diffSummary || 'External webhook agent completed.',
+          pullRequestUrl: whData.pullRequestUrl || '',
+          inputTokens: Number(whData.inputTokens || 0),
+          outputTokens: Number(whData.outputTokens || 0),
+          cachedInputTokens: Number(whData.cachedInputTokens || 0),
+          cacheHitRatePercent: 0,
+          executionTimeMs: Date.now() - startTime,
+          stepsCount: Number(whData.stepsCount || 1),
+          memoryMatchesCount: 0,
+          ragChunksCount: 0,
+          suspectCandidate: 'External webhook agent',
+          criticScore: Number(whData.criticScore || (whResp.ok ? 85 : 0)),
+          criticVerdict: whResp.ok ? 'APPROVED' : 'FAILED',
+          linterClean: true,
+          safetyPassed: whResp.ok
+        };
+      } catch (err: any) {
+        return {
+          success: false,
+          diffSummary: `External webhook agent failed: ${err.message}`,
+          pullRequestUrl: '',
+          inputTokens: 0,
+          outputTokens: 0,
+          cachedInputTokens: 0,
+          cacheHitRatePercent: 0,
+          executionTimeMs: Date.now() - startTime,
+          stepsCount: 1,
+          memoryMatchesCount: 0,
+          ragChunksCount: 0,
+          suspectCandidate: 'External webhook agent',
+          criticScore: 0,
+          criticVerdict: 'FAILED',
+          linterClean: false,
+          safetyPassed: false
+        };
+      }
+    }
+
+    // 6c. Pre-compute repo conventions (feature-builder) & API inventory (api-tester)
+    let conventionsContext = '';
+    if (this.task.agentSlug === 'feature-builder' || this.task.agentSlug === 'api-tester') {
+      await this.onProgress('Inspecting existing components, CSS tokens, and repo conventions');
+      try {
+        conventionsContext = this.conventionsTool.inspect().summary;
+      } catch {}
+    }
+    if (this.task.agentSlug === 'api-tester') {
+      await this.onProgress('Discovering API endpoints and generating test scenario matrix');
+      try {
+        const apiReport = this.apiDiscoveryTool.discover().summary;
+        conventionsContext = conventionsContext ? `${conventionsContext}\n\n${apiReport}` : apiReport;
       } catch {}
     }
 
     // 7. Build Cache-Aligned Prompt Hierarchy
     const messages = CacheAlignedPromptBuilder.buildMessages({
       systemInstructions: skillManifest.systemPrompt,
-      codebaseAstOutline: codebaseOutline,
+      codebaseAstOutline: conventionsContext ? `${codebaseOutline}\n\n${conventionsContext}` : codebaseOutline,
       fewShotMemories: fewShotContext,
       ragContext: ragContext,
       issueDetails: `Repository: ${this.task.repository}\nIssue #${this.task.issueNumber}: ${this.task.issueTitle}`,
@@ -154,6 +370,8 @@ export class AgentExecutionLoop {
     let iterations = 0;
     let consecutiveTests = 0;
     let hasAppliedPatch = false;
+    let hasVerifiedSinceLastPatch = false;
+    let autoVerifyAttempts = 0;
     let prUrl = '';
     let topSuspectCandidate = 'None';
     let criticScore = 0;
@@ -166,24 +384,44 @@ export class AgentExecutionLoop {
       // 8. ReAct Reasoning Execution Loop with Real LLM
       while (iterations < maxIter) {
       iterations++;
+      // Rolling context compaction: keep system/task intact + latest 2 Tool Results verbatim
+      this.compactContext(messages);
+
       // Tiered routing: use fast model for initial fault-localization/triage, reasoning model for patching
       const tier = iterations === 1 ? 'fast' : 'reasoning';
-      await this.onProgress(`Iteration ${iterations}/${maxIter}: Reasoning with live LLM (${tier} tier)`);
+      await this.onProgress(`Iteration ${iterations}/${maxIter}: Reasoning with live LLM (${tier} tier, ${this.llm.getRemainingBudget()} tokens left)`);
 
-      const response = await this.llm.chat(messages, 0.2, tier);
-      messages.push({ role: 'assistant', content: response.content });
+      const response = await this.llm.chat(messages, 0.2, tier, AGENT_TOOLS);
+      const assistantText = response.content || (response.toolCalls?.length
+        ? response.toolCalls.map(tc => `ACTION: ${tc.name}\nARG: ${tc.rawArguments}`).join('\n')
+        : '');
+      messages.push({ role: 'assistant', content: assistantText });
 
-      const parsed = this.parseReActAction(response.content);
-      if (!parsed) {
-        await this.onProgress(`Model omitted ACTION format; nudging to continue ReAct loop`);
-        messages.push({
-          role: 'user',
-          content: 'Invalid format: you MUST respond with:\nTHOUGHT: <brief reasoning>\nACTION: <search_code | read_lines | apply_patch | run_test | open_pull_request | finish>\nARG: <argument>'
-        });
-        continue;
+      // Prefer native structured tool_calls; fall back to regex ReAct parser
+      let action = '';
+      let rawArg = '';
+      if (response.toolCalls && response.toolCalls.length > 0) {
+        const primary = response.toolCalls[0];
+        action = primary.name;
+        if (action === 'search_code') rawArg = String(primary.arguments.query || primary.rawArguments);
+        else if (action === 'read_lines') {
+          rawArg = `${primary.arguments.file || ''}:${primary.arguments.start || 1}:${primary.arguments.end || 60}`;
+        } else if (action === 'run_test') rawArg = String(primary.arguments.command || '');
+        else if (action === 'migrate_code') rawArg = String(primary.arguments.mode || 'jakarta');
+        else rawArg = primary.rawArguments;
+      } else {
+        const parsed = this.parseReActAction(response.content);
+        if (!parsed) {
+          await this.onProgress(`Model omitted ACTION format; nudging to continue ReAct loop`);
+          messages.push({
+            role: 'user',
+            content: 'Invalid format: use native tool calls or respond with:\nTHOUGHT: <brief reasoning>\nACTION: <search_code | read_lines | apply_patch | scan_dependencies | upgrade_dependency | migrate_code | run_test | open_pull_request | finish>\nARG: <argument>'
+          });
+          continue;
+        }
+        action = parsed.action;
+        rawArg = parsed.rawArg;
       }
-
-      const { action, rawArg } = parsed;
       let toolOutput = '';
 
       if (action === 'search_code') {
@@ -198,6 +436,36 @@ export class AgentExecutionLoop {
         const end = parseInt(parts[2] || '60', 10);
         const slice = this.fileTool.readLines(file, start, end);
         toolOutput = `Code Slice:\n${slice}`;
+      } else if (action === 'discover_api_endpoints') {
+        await this.onProgress('Tool: Discovering API endpoints and test scenario matrix');
+        toolOutput = this.apiDiscoveryTool.discover().summary;
+      } else if (action === 'inspect_conventions') {
+        await this.onProgress('Tool: Inspecting existing components, CSS tokens, and code style');
+        const profile = this.conventionsTool.inspect();
+        toolOutput = profile.summary;
+      } else if (action === 'create_file') {
+        await this.onProgress('Tool: Creating new file matching repository conventions');
+        try {
+          const cleanedArg = rawArg
+            .replace(/^```(?:json)?\s*/i, '')
+            .replace(/```\s*$/i, '')
+            .trim();
+          const jsonStart = cleanedArg.indexOf('{');
+          const jsonEnd = cleanedArg.lastIndexOf('}');
+          const jsonSlice = jsonStart !== -1 && jsonEnd > jsonStart
+            ? cleanedArg.slice(jsonStart, jsonEnd + 1)
+            : cleanedArg;
+          const fileObj = JSON.parse(jsonSlice);
+          const res = this.fileTool.createFile(fileObj.file, fileObj.content ?? '');
+          if (res.success) {
+            hasAppliedPatch = true;
+            hasVerifiedSinceLastPatch = false;
+            consecutiveTests = 0;
+          }
+          toolOutput = res.message;
+        } catch {
+          toolOutput = 'Create File Error: Invalid JSON argument. Expected: {"file":"path/to/file","content":"..."}';
+        }
       } else if (action === 'apply_patch') {
         await this.onProgress(`Tool: Applying localized diff patch`);
         try {
@@ -220,10 +488,63 @@ export class AgentExecutionLoop {
         } catch {
           toolOutput = 'Patch Error: Invalid JSON argument. Provide single-line valid JSON: {"file":"path","search":"exact old code","replace":"new code"}';
         }
+      } else if (action === 'scan_dependencies') {
+        await this.onProgress(`Tool: Scanning React (npm) & Spring Boot (Maven) dependencies for CVEs`);
+        const scan = this.dependencyTool.scanDependencies();
+        toolOutput = scan.summary;
+      } else if (action === 'upgrade_dependency') {
+        await this.onProgress(`Tool: Upgrading vulnerable dependency version`);
+        try {
+          const cleanedArg = rawArg
+            .replace(/^```(?:json)?\s*/i, '')
+            .replace(/```\s*$/i, '')
+            .trim();
+          const jsonStart = cleanedArg.indexOf('{');
+          const jsonEnd = cleanedArg.lastIndexOf('}');
+          const jsonSlice = jsonStart !== -1 && jsonEnd > jsonStart
+            ? cleanedArg.slice(jsonStart, jsonEnd + 1)
+            : cleanedArg;
+          const req = JSON.parse(jsonSlice);
+          const upgrade = this.dependencyTool.upgradeDependency({
+            ecosystem: req.ecosystem === 'maven' ? 'maven' : 'npm',
+            file: req.file || (req.ecosystem === 'maven' ? 'pom.xml' : 'package.json'),
+            library: req.package || req.library,
+            targetVersion: req.version || req.targetVersion
+          });
+          if (upgrade.success) {
+            hasAppliedPatch = true;
+            hasVerifiedSinceLastPatch = false;
+            consecutiveTests = 0;
+          }
+          const breakingText = upgrade.breakingChanges.length > 0
+            ? `\n\nBreaking Changes to Address in Code:\n${upgrade.breakingChanges.map(b =>
+                `- ${b.summary}\n  Search: ${b.searchHint}\n  Fix: ${b.migrationGuide}${b.autoMigratable ? ' (auto-migratable via ACTION: migrate_code)' : ''}`
+              ).join('\n')}`
+            : '';
+          toolOutput = `${upgrade.message}${breakingText}`;
+        } catch {
+          toolOutput = 'Upgrade Error: Invalid JSON argument. Expected: {"ecosystem":"npm|maven","file":"path","package":"name","version":"x.y.z"}';
+        }
+      } else if (action === 'migrate_code') {
+        await this.onProgress(`Tool: Running safe breaking-change code migration (${rawArg || 'jakarta'})`);
+        const migration = this.dependencyTool.applyCodeMigrations(
+          rawArg?.trim() === 'all' ? 'all' : 'jakarta'
+        );
+        if (migration.replacements > 0) {
+          hasAppliedPatch = true;
+          hasVerifiedSinceLastPatch = false;
+          consecutiveTests = 0;
+        }
+        toolOutput = migration.replacements > 0
+          ? `Migrated ${migration.replacements} reference(s) across ${migration.filesChanged.length} file(s):\n${migration.details.join('\n')}`
+          : 'No legacy javax.* references found requiring automatic migration.';
       } else if (action === 'run_test') {
         await this.onProgress(`Executing test in workspace (${rawArg || 'npm test'})`);
         consecutiveTests++;
         const res = this.testTool.runTest(rawArg || 'npm test');
+        if (res.success) {
+          hasVerifiedSinceLastPatch = true;
+        }
         const suspects = FaultLocalizer.localizeFaults(res.prunedOutput);
         if (suspects.length > 0) {
           topSuspectCandidate = `${suspects[0].filePath}:${suspects[0].lineNumber} (${Math.round(suspects[0].suspicionScore * 100)}% Ochiai score)`;
@@ -233,6 +554,25 @@ export class AgentExecutionLoop {
           toolOutput += '\n\n[System Hint] Do NOT re-run tests again without editing code first. Use read_lines to inspect the target file and apply_patch to fix the issue, then call open_pull_request.';
         }
       } else if (action === 'open_pull_request') {
+        // Step 0: Auto-detected Stack Verification Gate (build/test before opening PR)
+        if (hasAppliedPatch && !hasVerifiedSinceLastPatch && autoVerifyAttempts < 2) {
+          const verifyCmds = this.detectVerificationCommands();
+          if (verifyCmds.length > 0) {
+            autoVerifyAttempts++;
+            for (const cmd of verifyCmds) {
+              await this.onProgress(`Auto-Verification Gate: Running '${cmd}'`);
+              const vRes = this.testTool.runTest(cmd);
+              if (!vRes.success) {
+                toolOutput = `AUTO-VERIFICATION GATE FAILED ('${cmd}'):\n${vRes.prunedOutput}\nFix the build/test failure and try open_pull_request again.`;
+                messages.push({ role: 'user', content: `Tool Result:\n${toolOutput}` });
+                break;
+              }
+            }
+            if (toolOutput) continue;
+            hasVerifiedSinceLastPatch = true;
+          }
+        }
+
         // Step A: Automated Linter Check
         await this.onProgress(`Proficiency Linter Gate: Inspecting syntax and import hygiene`);
         const currentDiff = this.gitTool.getDiff();
@@ -408,6 +748,63 @@ export class AgentExecutionLoop {
       }
     } catch {
       // Best-effort cleanup
+    }
+  }
+
+  /**
+   * Auto-detect stack-appropriate build/test commands for the workspace (monorepo-aware).
+   */
+  private detectVerificationCommands(): string[] {
+    const cmds: string[] = [];
+    if (fs.existsSync(path.join(this.workspaceDir, 'pom.xml'))) {
+      cmds.push('mvn test -q');
+    } else if (fs.existsSync(path.join(this.workspaceDir, 'backend', 'pom.xml'))) {
+      cmds.push('mvn -f backend/pom.xml test -q');
+    }
+
+    if (fs.existsSync(path.join(this.workspaceDir, 'package.json'))) {
+      cmds.push(this.hasPackageScript(this.workspaceDir, 'build') ? 'npm run build' : 'npm test');
+    } else if (fs.existsSync(path.join(this.workspaceDir, 'frontend', 'package.json'))) {
+      cmds.push(
+        this.hasPackageScript(path.join(this.workspaceDir, 'frontend'), 'build')
+          ? 'npm run build --prefix frontend'
+          : 'npm test --prefix frontend'
+      );
+    }
+    return cmds;
+  }
+
+  private hasPackageScript(dir: string, scriptName: string): boolean {
+    try {
+      const pkg = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8'));
+      return Boolean(pkg?.scripts?.[scriptName]);
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Rolling context compaction: preserves system prompt, initial task, and the
+   * latest 2 Tool Result messages verbatim; collapses older verbose outputs.
+   */
+  private compactContext(messages: ChatMessage[], keepRecentToolResults = 2): void {
+    const toolIndices: number[] = [];
+    for (let i = 0; i < messages.length; i++) {
+      if (messages[i].role === 'user' && messages[i].content.startsWith('Tool Result:')) {
+        toolIndices.push(i);
+      }
+    }
+    const cutoff = toolIndices.length - keepRecentToolResults;
+    for (let k = 0; k < cutoff; k++) {
+      const idx = toolIndices[k];
+      const msg = messages[idx];
+      if (msg.content.length > 260) {
+        const firstLine = msg.content.split('\n').slice(1).find(l => l.trim().length > 0) || 'previous output';
+        messages[idx] = {
+          role: 'user',
+          content: `Tool Result (compacted): ${firstLine.trim().slice(0, 180)} [truncated ${msg.content.length} chars]`
+        };
+      }
     }
   }
 

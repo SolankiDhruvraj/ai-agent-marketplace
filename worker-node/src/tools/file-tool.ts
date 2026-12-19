@@ -53,6 +53,23 @@ export class FileTool {
   }
 
   /**
+   * Creates a new file inside the workspace (refuses path traversal outside workspaceDir).
+   */
+  createFile(relPath: string, content: string): { success: boolean; message: string } {
+    const root = path.resolve(this.workspaceDir);
+    const full = path.resolve(root, relPath);
+    if (!full.startsWith(root + path.sep)) {
+      return { success: false, message: `Security Error: target path '${relPath}' is outside workspace.` };
+    }
+    if (fs.existsSync(full)) {
+      return { success: false, message: `File already exists: ${relPath}. Use apply_patch to edit existing files.` };
+    }
+    fs.mkdirSync(path.dirname(full), { recursive: true });
+    fs.writeFileSync(full, content, 'utf8');
+    return { success: true, message: `Created file ${relPath} (${content.split('\n').length} lines).` };
+  }
+
+  /**
    * Applies localized search/replace block patch (never rewrites entire file)
    */
   applyPatch(relPath: string, searchStr: string, replaceStr: string): { success: boolean; message: string } {

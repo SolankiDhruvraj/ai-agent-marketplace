@@ -5,8 +5,25 @@ export interface ChatMessage {
   content: string;
 }
 
+export interface ToolDefinition {
+  type: 'function';
+  function: {
+    name: string;
+    description: string;
+    parameters: Record<string, any>;
+  };
+}
+
+export interface ToolCall {
+  id: string;
+  name: string;
+  arguments: Record<string, any>;
+  rawArguments: string;
+}
+
 export interface LLMResponse {
   content: string;
+  toolCalls?: ToolCall[];
   inputTokens: number;
   outputTokens: number;
   cachedInputTokens: number;
@@ -18,6 +35,7 @@ export class LLMClient {
   private totalInputTokens = 0;
   private totalOutputTokens = 0;
   private totalCachedTokens = 0;
+  private nativeToolsSupported = true;
 
   constructor(
     private apiBase = config.llm.apiBase,
@@ -39,7 +57,16 @@ export class LLMClient {
     };
   }
 
-  async chat(messages: ChatMessage[], temperature = 0.2, tier: ModelTier = 'reasoning'): Promise<LLMResponse> {
+  getRemainingBudget(): number {
+    return Math.max(0, config.limits.maxTotalTokensPerRun - (this.totalInputTokens + this.totalOutputTokens));
+  }
+
+  async chat(
+    messages: ChatMessage[],
+    temperature = 0.2,
+    tier: ModelTier = 'reasoning',
+    tools?: ToolDefinition[]
+  ): Promise<LLMResponse> {
     if (!this.apiKey || this.apiKey.trim() === '') {
       throw new Error('LLM_API_KEY is not configured in .env. Real LLM inference requires a valid API key.');
     }
@@ -50,11 +77,22 @@ export class LLMClient {
 
     const selectedModel = tier === 'fast' ? this.fastModel : this.reasoningModel;
     const url = `${this.apiBase.replace(/\/+$/, '')}/chat/completions`;
+    const sendTools = Boolean(tools && tools.length > 0 && this.nativeToolsSupported);
+
+    const requestBody: Record<string, any> = {
+      model: selectedModel,
+      messages,
+      temperature,
+      max_tokens: config.limits.maxOutputTokensPerStep
+    };
+    if (sendTools) {
+      requestBody.tools = tools;
+      requestBody.tool_choice = 'auto';
+    }
 
     let response: any = null;
     let lastError = '';
 
-    // Attempt call with exponential backoff on transient errors
     for (let attempt = 1; attempt <= 3; attempt++) {
       try {
         response = await fetch(url, {
@@ -63,22 +101,24 @@ export class LLMClient {
             'Content-Type': 'application/json',
             'Authorization': `Bearer ${this.apiKey}`
           },
-          body: JSON.stringify({
-            model: selectedModel,
-            messages,
-            temperature,
-            max_tokens: config.limits.maxOutputTokensPerStep
-          })
+          body: JSON.stringify(requestBody)
         });
 
         if (response.ok) break;
         lastError = await response.text();
 
+        // Gracefully fall back if provider/model does not support native function calling
+        if (response.status === 400 && sendTools && /tool|function/i.test(lastError)) {
+          this.nativeToolsSupported = false;
+          delete requestBody.tools;
+          delete requestBody.tool_choice;
+          continue;
+        }
+
         if (response.status === 401 || response.status === 400 || response.status === 404) {
           throw new Error(`LLM API rejected request (${response.status}): ${lastError}`);
         }
 
-        // Wait before retry
         await new Promise(r => setTimeout(r, 2000 * attempt));
       } catch (err: any) {
         lastError = err.message;
@@ -91,9 +131,33 @@ export class LLMClient {
     }
 
     const data = await response.json() as any;
-    const content = data.choices?.[0]?.message?.content || '';
+    const message = data.choices?.[0]?.message || {};
+    const content = typeof message.content === 'string' ? message.content : '';
+
+    // Parse native tool_calls if returned by the model
+    const rawToolCalls = Array.isArray(message.tool_calls) ? message.tool_calls : [];
+    const toolCalls: ToolCall[] = rawToolCalls
+      .filter((tc: any) => tc?.function?.name)
+      .map((tc: any, idx: number) => {
+        const rawArgs = typeof tc.function.arguments === 'string'
+          ? tc.function.arguments
+          : JSON.stringify(tc.function.arguments || {});
+        let parsedArgs: Record<string, any> = {};
+        try {
+          parsedArgs = JSON.parse(rawArgs);
+        } catch {
+          parsedArgs = { value: rawArgs };
+        }
+        return {
+          id: tc.id || `tc_${idx}`,
+          name: tc.function.name,
+          arguments: parsedArgs,
+          rawArguments: rawArgs
+        };
+      });
+
     const inTokens = data.usage?.prompt_tokens || Math.ceil(JSON.stringify(messages).length / 4);
-    const outTokens = data.usage?.completion_tokens || Math.ceil(content.length / 4);
+    const outTokens = data.usage?.completion_tokens || Math.ceil((content.length + JSON.stringify(toolCalls).length) / 4);
 
     const cachedTokens = data.usage?.prompt_cache_hit_tokens ||
                          data.usage?.cache_read_input_tokens ||
@@ -105,6 +169,7 @@ export class LLMClient {
 
     return {
       content,
+      ...(toolCalls.length > 0 ? { toolCalls } : {}),
       inputTokens: inTokens,
       outputTokens: outTokens,
       cachedInputTokens: cachedTokens

@@ -34,12 +34,15 @@ spec:
           app.kubernetes.io/component: agent-sandbox
       spec:
         restartPolicy: Never
-        # Uncomment on GKE/K8s clusters with gVisor or Kata Containers for kernel-level sandbox isolation:
-        # runtimeClassName: gvisor
+        # Kernel-level sandbox isolation (gVisor runsc). Switch to "kata" for MicroVM isolation.
+        runtimeClassName: gvisor
+        automountServiceAccountToken: false
         securityContext:
           runAsNonRoot: true
           runAsUser: 1000
           fsGroup: 1000
+          seccompProfile:
+            type: RuntimeDefault
         containers:
           - name: agent-worker
             image: forgeflow-worker:latest
@@ -65,11 +68,14 @@ spec:
                   optional: true
             securityContext:
               allowPrivilegeEscalation: false
+              readOnlyRootFilesystem: true
               capabilities:
                 drop: ["ALL"]
             volumeMounts:
-              - name: ephemeral-workspace
+              - name: tmp-volume
                 mountPath: /tmp
+              - name: workspace-volume
+                mountPath: /workspace
             resources:
               requests:
                 cpu: "500m"
@@ -78,6 +84,9 @@ spec:
                 cpu: "2000m"
                 memory: "4Gi"
         volumes:
-          - name: ephemeral-workspace
+          - name: tmp-volume
+            emptyDir:
+              sizeLimit: 1Gi
+          - name: workspace-volume
             emptyDir:
               sizeLimit: 5Gi

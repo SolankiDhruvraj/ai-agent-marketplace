@@ -2,9 +2,11 @@ import { useEffect, useRef, useState } from 'react'
 import {
   Activity, ArrowRight, CheckCircle2, ExternalLink, FlaskConical,
   GitFork, History, LayoutGrid, LogIn, LogOut, Plus, Server, ShieldCheck,
-  Terminal, User, Wrench, X, Zap, Cpu, Award, FileSearch
+  Terminal, User, Wrench, X, Zap, Cpu, Award, FileSearch, BarChart3
 } from 'lucide-react'
 import { PrReviewView } from './PrReviewView'
+import { AnalyticsView } from './AnalyticsView'
+import { CreatorStudioView } from './CreatorStudioView'
 import { GithubOnboardingView } from './GithubOnboardingView'
 import { LiveRunActivity } from './LiveRunActivity'
 import { Select } from './Select'
@@ -143,13 +145,52 @@ function agentIcon(slug: string) {
   if (slug === 'bug-fix') return <Wrench size={16} strokeWidth={1.5} />
   if (slug === 'dependency-remediation') return <ShieldCheck size={16} strokeWidth={1.5} />
   if (slug === 'test-repair') return <FlaskConical size={16} strokeWidth={1.5} />
+  if (slug === 'feature-builder') return <Zap size={16} strokeWidth={1.5} />
+  if (slug === 'api-tester') return <FlaskConical size={16} strokeWidth={1.5} />
   if (slug === 'pr-review') return <FileSearch size={16} strokeWidth={1.5} />
   return <Activity size={16} strokeWidth={1.5} />
 }
 
+type AppTab = 'marketplace' | 'workspace' | 'pr-reviews' | 'analytics' | 'creator' | 'github'
+
+const VALID_TABS = new Set<AppTab>(['marketplace', 'workspace', 'pr-reviews', 'analytics', 'creator', 'github'])
+
+function getTabFromLocation(): AppTab {
+  const seg = window.location.pathname.replace(/^\/+|\/+$/g, '').split('/')[0] as AppTab
+  if (VALID_TABS.has(seg)) return seg
+  const saved = sessionStorage.getItem('forgeflow_active_tab') as AppTab | null
+  if (saved && VALID_TABS.has(saved)) return saved
+  return 'marketplace'
+}
+
 function App() {
-  // Navigation: 'marketplace' | 'workspace' | 'pr-reviews' | 'github'
-  const [activeTab, setActiveTab] = useState<'marketplace' | 'workspace' | 'pr-reviews' | 'github'>('marketplace')
+  // Navigation synced with URL pathname so refresh & back/forward preserve route
+  const [activeTab, setActiveTabState] = useState<AppTab>(() => {
+    const initial = getTabFromLocation()
+    const hasAuth = Boolean(localStorage.getItem('forgeflow_token') || localStorage.getItem('forgeflow_user'))
+    if (initial === 'workspace' && !hasAuth) return 'marketplace'
+    return initial
+  })
+
+  const setActiveTab = (tab: AppTab) => {
+    setActiveTabState(tab)
+    sessionStorage.setItem('forgeflow_active_tab', tab)
+    const nextPath = tab === 'marketplace' ? '/' : `/${tab}`
+    if (window.location.pathname !== nextPath) {
+      window.history.pushState({ tab }, '', nextPath)
+    }
+  }
+
+  useEffect(() => {
+    const onPopState = () => {
+      const next = getTabFromLocation()
+      setActiveTabState(next)
+      sessionStorage.setItem('forgeflow_active_tab', next)
+    }
+    window.addEventListener('popstate', onPopState)
+    return () => window.removeEventListener('popstate', onPopState)
+  }, [])
+
   const [connectedRepos, setConnectedRepos] = useState<string[]>([])
 
   // Authentication State persisted in localStorage
@@ -166,6 +207,14 @@ function App() {
   const [marketplaceAgents, setMarketplaceAgents] = useState<MarketplaceAgent[]>(fallbackMarketplace)
   const [mySubscriptions, setMySubscriptions] = useState<UserSubscription[]>([])
   const [runs, setRuns] = useState<Run[]>([])
+  const [runsPage, setRunsPage] = useState(0)
+  const [runsHasMore, setRunsHasMore] = useState(false)
+  const [runsLoadingMore, setRunsLoadingMore] = useState(false)
+  const [runsTotal, setRunsTotal] = useState(0)
+  const runsSentinelRef = useRef<HTMLDivElement | null>(null)
+  const runsLoadingMoreRef = useRef(false)
+  const runsPageRef = useRef(0)
+  const RUNS_PAGE_SIZE = 15
   const [workers, setWorkers] = useState<WorkerNode[]>([])
   const [webhooks, setWebhooks] = useState<WebhookDelivery[]>([])
   const [budgetInfo, setBudgetInfo] = useState<{ availableBalanceInr: number; recentLedger: any[] }>({
@@ -253,13 +302,28 @@ function App() {
     }
   }
 
+  // Merge incoming page of runs without wiping older pages loaded via infinite scroll
+  const mergeRunsPage = (incoming: Run[], isFirstPage: boolean) => {
+    setRuns(prev => {
+      if (prev.length === 0) return incoming
+      if (isFirstPage) {
+        const incomingIds = new Set(incoming.map(r => r.id))
+        const older = prev.filter(r => !incomingIds.has(r.id))
+        return [...incoming, ...older]
+      }
+      const existingIds = new Set(prev.map(r => r.id))
+      const uniqueNew = incoming.filter(r => !existingIds.has(r.id))
+      return uniqueNew.length > 0 ? [...prev, ...uniqueNew] : prev
+    })
+  }
+
   // Fetch User's Private Workspace Data (Only for authenticated user)
   const loadUserData = async () => {
     if (!isAuthenticated) return
     try {
       const [profileRes, runsRes, workersRes, webhooksRes, budgetRes] = await Promise.all([
         fetch('/api/user/me', { headers: { 'X-Org-Id': currentOrg } }),
-        fetch('/api/user/runs', { headers: { 'X-Org-Id': currentOrg } }),
+        fetch(`/api/user/runs/paged?page=0&size=${RUNS_PAGE_SIZE}`, { headers: { 'X-Org-Id': currentOrg } }),
         fetch('/api/worker/nodes'),
         fetch('/api/webhooks/deliveries'),
         fetch('/api/orchestration/budget', { headers: { 'X-Org-Id': currentOrg } })
@@ -269,7 +333,17 @@ function App() {
         const profile = await profileRes.json()
         setMySubscriptions(profile.activeAgents || [])
       }
-      if (runsRes.ok) setRuns(await runsRes.json())
+      if (runsRes.ok) {
+        const data = await runsRes.json()
+        const items: Run[] = Array.isArray(data) ? data : (data.items || [])
+        mergeRunsPage(items, true)
+        if (!Array.isArray(data)) {
+          setRunsTotal(typeof data.totalElements === 'number' ? data.totalElements : items.length)
+          if (runsPageRef.current === 0) {
+            setRunsHasMore(Boolean(data.hasNext))
+          }
+        }
+      }
       if (workersRes.ok) setWorkers(await workersRes.json())
       if (webhooksRes.ok) setWebhooks(await webhooksRes.json())
       if (budgetRes.ok) setBudgetInfo(await budgetRes.json())
@@ -280,6 +354,34 @@ function App() {
       }
     } catch {
       // Fallback
+    }
+  }
+
+  const loadMoreRuns = async () => {
+    if (!isAuthenticated || !runsHasMore || runsLoadingMoreRef.current) return
+    runsLoadingMoreRef.current = true
+    setRunsLoadingMore(true)
+    const nextPage = runsPage + 1
+    try {
+      const res = await fetch(`/api/user/runs/paged?page=${nextPage}&size=${RUNS_PAGE_SIZE}`, {
+        headers: { 'X-Org-Id': currentOrg }
+      })
+      if (res.ok) {
+        const data = await res.json()
+        const items: Run[] = data.items || []
+        mergeRunsPage(items, false)
+        runsPageRef.current = nextPage
+        setRunsPage(nextPage)
+        setRunsHasMore(Boolean(data.hasNext))
+        if (typeof data.totalElements === 'number') {
+          setRunsTotal(data.totalElements)
+        }
+      }
+    } catch {
+      // Ignore transient network error; user can scroll again
+    } finally {
+      runsLoadingMoreRef.current = false
+      setRunsLoadingMore(false)
     }
   }
 
@@ -316,6 +418,12 @@ function App() {
   }, [])
 
   useEffect(() => {
+    setRuns([])
+    runsPageRef.current = 0
+    setRunsPage(0)
+    setRunsHasMore(false)
+    setRunsTotal(0)
+    runsLoadingMoreRef.current = false
     loadMarketplace()
     loadUserData()
     const timer = setInterval(() => {
@@ -346,6 +454,21 @@ function App() {
       if (es) es.close()
     }
   }, [isAuthenticated, currentOrg])
+
+  useEffect(() => {
+    const sentinel = runsSentinelRef.current
+    if (!sentinel || !runsHasMore || activeTab !== 'workspace') return
+    const observer = new IntersectionObserver(
+      entries => {
+        if (entries[0]?.isIntersecting) {
+          loadMoreRuns()
+        }
+      },
+      { rootMargin: '200px' }
+    )
+    observer.observe(sentinel)
+    return () => observer.disconnect()
+  }, [runsHasMore, runsPage, activeTab, isAuthenticated, currentOrg])
 
   useEffect(() => {
     if (!profileMenuOpen) return
@@ -487,6 +610,22 @@ function App() {
               onClick={() => setActiveTab('pr-reviews')}
             >
               <FileSearch size={16} strokeWidth={1.5} /> PR Review
+            </button>
+            <button
+              role="tab"
+              aria-selected={activeTab === 'analytics'}
+              className={`nav-tab-btn ${activeTab === 'analytics' ? 'active' : ''}`}
+              onClick={() => setActiveTab('analytics')}
+            >
+              <BarChart3 size={16} strokeWidth={1.5} /> Analytics
+            </button>
+            <button
+              role="tab"
+              aria-selected={activeTab === 'creator'}
+              className={`nav-tab-btn ${activeTab === 'creator' ? 'active' : ''}`}
+              onClick={() => setActiveTab('creator')}
+            >
+              <Plus size={16} strokeWidth={1.5} /> Publish Agent
             </button>
             <button
               role="tab"
@@ -917,6 +1056,11 @@ function App() {
                 <span className="kicker">Work queue and audit trail</span>
                 <h2>Execution history & pull requests</h2>
               </div>
+              {runs.length > 0 && (
+                <span className="run-count-meta tabular">
+                  Showing {runs.length}{runsTotal > runs.length ? ` of ${runsTotal}` : ''} run{runs.length === 1 ? '' : 's'}
+                </span>
+              )}
             </div>
 
             <div className="run-table">
@@ -994,6 +1138,20 @@ function App() {
                     <span>No tasks run yet. Click "Dispatch issue to agent" to initiate work</span>
                 </div>
               )}
+
+              {runs.length > 0 && (
+                <div ref={runsSentinelRef} className="run-scroll-sentinel">
+                  {runsLoadingMore ? (
+                    <span>Loading more executions...</span>
+                  ) : runsHasMore ? (
+                    <button type="button" className="text-action-btn" onClick={loadMoreRuns}>
+                      Load more ({Math.max(0, runsTotal - runs.length)} remaining)
+                    </button>
+                  ) : (
+                    <span>All {runsTotal || runs.length} execution{runs.length === 1 ? '' : 's'} loaded</span>
+                  )}
+                </div>
+              )}
             </div>
           </section>
         </div>
@@ -1004,7 +1162,29 @@ function App() {
       {/* ========================================================================= */}
       {activeTab === 'pr-reviews' && (
         <div className="tab-panel" key="pr-reviews">
-          <PrReviewView />
+          <PrReviewView orgId={currentOrg} />
+        </div>
+      )}
+
+      {/* ========================================================================= */}
+      {/* TAB 3B: CLICKHOUSE ANALYTICS (LLM SPEND & PR SECURITY TRENDS)             */}
+      {/* ========================================================================= */}
+      {activeTab === 'analytics' && (
+        <div className="tab-panel" key="analytics">
+          <AnalyticsView orgId={currentOrg} />
+        </div>
+      )}
+
+      {/* ========================================================================= */}
+      {/* TAB 3C: CREATOR STUDIO (MULTI-CREATOR MARKETPLACE PUBLISHING & PAYOUTS)   */}
+      {/* ========================================================================= */}
+      {activeTab === 'creator' && (
+        <div className="tab-panel" key="creator">
+          <CreatorStudioView
+            orgId={currentOrg}
+            currentUser={currentUser}
+            onAgentsChanged={loadMarketplace}
+          />
         </div>
       )}
 

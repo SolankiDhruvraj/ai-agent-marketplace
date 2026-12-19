@@ -53,6 +53,8 @@ const AGENT_OPTIONS = [
   { slug: 'dependency-remediation', label: 'Dependency Remediation Specialist (Staff L6)' },
   { slug: 'bug-fix', label: 'Bug Fix Specialist (Senior L5)' },
   { slug: 'test-repair', label: 'Test Repair Specialist (Senior L5)' },
+  { slug: 'feature-builder', label: 'Feature Builder Specialist (Staff L6)' },
+  { slug: 'api-tester', label: 'API Unit & Integration Test Specialist (Staff L6)' },
   { slug: 'pr-review', label: 'PR Code Review & Audit Specialist (Staff L6)' },
 ]
 

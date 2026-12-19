@@ -1,0 +1,29 @@
+# Parameterized isolated container for each Forgeflow specialist agent.
+# Build examples:
+#   docker build -f worker-node/Dockerfile.agent --build-arg AGENT_SLUG=bug-fix -t forgeflow/agent-bug-fix:2.0.0 worker-node
+#   docker build -f worker-node/Dockerfile.agent --build-arg AGENT_SLUG=dependency-remediation -t forgeflow/agent-dependency-remediation:3.0.0 worker-node
+#   docker build -f worker-node/Dockerfile.agent --build-arg AGENT_SLUG=test-repair -t forgeflow/agent-test-repair:2.0.0 worker-node
+
+FROM node:20-alpine
+
+ARG AGENT_SLUG=bug-fix
+ENV AGENT_SLUG=${AGENT_SLUG}
+ENV WORKER_SKILLS=${AGENT_SLUG}
+ENV NODE_ENV=production
+
+RUN apk add --no-cache git bash curl
+
+WORKDIR /app
+
+COPY package*.json ./
+RUN npm ci
+
+COPY tsconfig.json ./
+COPY src ./src
+RUN npm run build
+
+# Run as non-root user for sandbox isolation
+RUN addgroup -S agentgroup && adduser -S agentuser -G agentgroup && chown -R agentuser:agentgroup /app
+USER agentuser
+
+CMD ["npm", "start"]
